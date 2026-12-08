@@ -33,12 +33,6 @@ const mono = JetBrains_Mono({
   weight: ['400', '500'],
 });
 
-/**
- * Main app component
- * @param props Props
- * @param props.Component App component
- * @param props.pageProps
- */
 function App({Component, pageProps}: AppProps) {
   const router = useRouter();
   const pathname = (router.asPath.split('?')[0] ?? '').split('#')[0] ?? '/';
@@ -68,10 +62,6 @@ function App({Component, pageProps}: AppProps) {
   );
 }
 
-/**
- * Main app root component that houses all components
- * @param props Default nextjs props
- */
 export default function WithProviders(props: AppProps) {
   return (
     <SWRConfig
@@ -84,13 +74,13 @@ export default function WithProviders(props: AppProps) {
         defaultTitle={'Plunk | The Open-Source Email Platform'}
         title={'Plunk | The Open-Source Email Platform'}
         description={
-          'Open-source email automation platform with workflows, segments, and developer API. Scale from 0 to millions of emails at $0.001 per email. Self-hostable and privacy-first.'
+          'Open-source email automation platform with workflows, segments, and developer API. Scale from 0 to millions of emails at €0.001 per email. Self-hostable and privacy-first.'
         }
         twitter={{cardType: 'summary_large_image', handle: '@useplunk', site: '@useplunk'}}
         openGraph={{
           title: 'Plunk | The Open-Source Email Platform',
           description:
-            'Open-source email automation platform with workflows, segments, and developer API. Scale from 0 to millions of emails at $0.001 per email. Self-hostable and privacy-first.',
+            'Open-source email automation platform with workflows, segments, and developer API. Scale from 0 to millions of emails at €0.001 per email. Self-hostable and privacy-first.',
           images: [
             {
               url: `https://www.useplunk.com/api/og?title=${encodeURIComponent('The Open-Source Email Platform')}`,

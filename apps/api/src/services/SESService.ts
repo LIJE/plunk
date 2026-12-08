@@ -19,9 +19,6 @@ import {
   htmlToPlainText,
 } from '../utils/mime.js';
 
-/**
- * AWS SES Client
- */
 export const ses = new SES({
   apiVersion: '2010-12-01',
   region: AWS_SES_REGION,
@@ -94,7 +91,17 @@ interface SendRawEmailParams {
       }[]
     | null;
   tracking?: boolean;
+  /**
+   * Tags the message with its project. SES echoes message tags back in `mail.tags` on every
+   * event notification, so a bounce or complaint can still be charged to the project after
+   * the email row is gone -- deleting contacts or resetting a project cascades their emails.
+   * Only metered sends pass this: a bounce carrying the tag is counted against the project.
+   */
+  projectId?: string;
 }
+
+/** Message tag that carries the sending project; read back by the SES event webhook. */
+export const SES_PROJECT_TAG = 'plunk-project';
 
 /**
  * Break base64 content into fixed-width lines to comply with RFC 5322's line limit.
@@ -122,6 +129,7 @@ export async function sendRawEmail({
   headers,
   attachments,
   tracking = true,
+  projectId,
 }: SendRawEmailParams): Promise<{messageId: string}> {
   // The API schema already refuses these, but attachments are stored and sent later by the
   // worker, so rows written before that check (or by another caller) are checked here too.
@@ -131,7 +139,6 @@ export async function sendRawEmail({
     }
   }
 
-  // Generate unique boundaries for multipart messages
   const altBoundary = `----=_AltPart_${Math.random().toString(36).substring(2)}`;
   const mixedBoundary = attachments?.some(a => (a.disposition ?? 'attachment') === 'attachment')
     ? `----=_MixedPart_${Math.random().toString(36).substring(2)}`
@@ -140,7 +147,6 @@ export async function sendRawEmail({
     ? `----=_RelatedPart_${Math.random().toString(36).substring(2)}`
     : null;
 
-  // Format To header with names if provided
   const toHeader = to
     .map(recipient => (typeof recipient === 'string' ? recipient : formatMailbox(recipient.name, recipient.email)))
     .join(',\n ');
@@ -148,7 +154,6 @@ export async function sendRawEmail({
   // Extract just email addresses for Destinations (SES requirement)
   const destinations = to.map(recipient => (typeof recipient === 'string' ? recipient : recipient.email));
 
-  // Determine root content type
   let rootContentType = `multipart/alternative; boundary="${altBoundary}"`;
   if (mixedBoundary) {
     rootContentType = `multipart/mixed; boundary="${mixedBoundary}"`;
@@ -163,7 +168,6 @@ export async function sendRawEmail({
   const extraHeaderLines = headers ? Object.entries(headers).map(([key, value]) => `${key}: ${value}`) : [];
   const extraHeaders = extraHeaderLines.length > 0 ? `\n${extraHeaderLines.join('\n')}` : '';
 
-  // Build raw MIME message
   let rawMessage = `From: ${formatMailbox(from.name, from.email)}
 To: ${toHeader}
 Reply-To: ${reply || from.email}
@@ -173,7 +177,6 @@ Content-Type: ${rootContentType}${extraHeaders}
 
 `;
 
-  // building the body
   if (mixedBoundary) {
     rawMessage += `--${mixedBoundary}\n`;
     if (relatedBoundary) {
@@ -246,12 +249,9 @@ ${breakLongLines(attachment.content, 76)}`;
     rawMessage += `\n--${mixedBoundary}--`;
   }
 
-  // Determine which configuration set to use
-  // Only use NO_TRACKING if tracking toggle is enabled AND tracking is disabled
   const configurationSetName =
     TRACKING_TOGGLE_ENABLED && !tracking ? SES_CONFIGURATION_SET_NO_TRACKING : SES_CONFIGURATION_SET;
 
-  // Send via SES
   const response = await ses.sendRawEmail({
     Destinations: destinations,
     ConfigurationSetName: configurationSetName,
@@ -261,6 +261,7 @@ ${breakLongLines(attachment.content, 76)}`;
     // The address alone: the display name travels in the From header above, and Source
     // only names the sending identity and where bounces go.
     Source: from.email,
+    ...(projectId && {Tags: [{Name: SES_PROJECT_TAG, Value: projectId}]}),
   });
 
   if (!response.MessageId) {
@@ -288,7 +289,6 @@ export const getIdentities = async (domains: string[]): Promise<{domain: string;
  * Verify a domain and get DKIM tokens for DNS configuration
  */
 export const verifyDomain = async (domain: string): Promise<string[]> => {
-  // Verify DKIM for the domain
   const DKIM = await ses.verifyDomainDkim({Domain: domain});
 
   // Set custom MAIL FROM domain. The subdomain defaults to `plunk` and can be
@@ -303,9 +303,6 @@ export const verifyDomain = async (domain: string): Promise<string[]> => {
   return DKIM.DkimTokens ?? [];
 };
 
-/**
- * Get DKIM verification attributes for a domain
- */
 export const getDomainVerificationAttributes = async (domain: string) => {
   const attributes = await ses.getIdentityDkimAttributes({
     Identities: [domain],
@@ -347,9 +344,6 @@ export const disableFeedbackForwarding = async (domain: string): Promise<void> =
   });
 };
 
-/**
- * Delete a verified domain identity from AWS SES
- */
 export const deleteIdentity = async (domain: string): Promise<void> => {
   await ses.deleteIdentity({Identity: domain});
 };

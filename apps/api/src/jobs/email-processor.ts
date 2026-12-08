@@ -2,9 +2,8 @@
  * Background Job: Email Processor
  * Processes individual emails from the queue (for all sources: transactional, campaign, workflow)
  *
- * This is the only send path. `EmailService.sendEmail` used to hold a second copy of it, tested
- * while this one was not, and the two had drifted; it has been removed. The job body is
- * `processEmailJob`, outside the worker, so it can be called and tested without a queue.
+ * This is the only send path; keep it that way rather than adding a second copy. The job body
+ * is `processEmailJob`, outside the worker, so it can be called and tested without a queue.
  *
  * Scheduled transactional emails (`delivery.at`) arrive here as SCHEDULED when their delayed
  * job fires, or from the scheduled-email sweep when that job was lost.
@@ -23,6 +22,7 @@ import {
   EMAIL_WORKER_MAX_CONCURRENCY,
 } from '../app/constants.js';
 import {prisma} from '../database/prisma.js';
+import {BillingLimitService} from '../services/BillingLimitService.js';
 import {CampaignService} from '../services/CampaignService.js';
 import {
   bodyHasListManagementLink,
@@ -49,13 +49,11 @@ const SCHEDULE_TOLERANCE_MS = 5000;
 async function getEmailRateLimit(): Promise<number> {
   const DEFAULT_RATE_LIMIT = 14; // AWS SES sandbox limit - safe default
 
-  // If env variable is set, use it (override)
   if (EMAIL_RATE_LIMIT_PER_SECOND !== undefined) {
     signale.info(`[EMAIL-PROCESSOR] Using rate limit from environment: ${EMAIL_RATE_LIMIT_PER_SECOND} emails/second`);
     return EMAIL_RATE_LIMIT_PER_SECOND;
   }
 
-  // Try to fetch from AWS SES
   signale.info('[EMAIL-PROCESSOR] Fetching rate limit from AWS SES...');
   const quota = await getSendingQuota();
 
@@ -66,7 +64,6 @@ async function getEmailRateLimit(): Promise<number> {
     return quota.maxSendRate;
   }
 
-  // Fallback to safe default
   signale.warn(`[EMAIL-PROCESSOR] Failed to fetch AWS quota, using safe default: ${DEFAULT_RATE_LIMIT} emails/second`);
   return DEFAULT_RATE_LIMIT;
 }
@@ -104,7 +101,7 @@ export async function processEmailJob(emailId: string): Promise<void> {
     },
   });
 
-  // A missing row is now an expected outcome rather than an error: cancelling a
+  // A missing row is an expected outcome rather than an error: cancelling a
   // campaign before it sent anything deletes its unsent emails in the background,
   // and every job already queued for them arrives here to find nothing. Throwing
   // would put each one through three retries and into the failed set -- millions
@@ -149,10 +146,9 @@ export async function processEmailJob(emailId: string): Promise<void> {
   // A campaign that was cancelled (or reverted to draft) after this job was
   // queued must not keep sending. `CampaignService.processBatch` stops the batch
   // chain on its own status check, but the per-email jobs it already created are
-  // in this queue and would otherwise ship regardless -- which is what made a
-  // cancel of a SENDING campaign a relabel rather than a stop. Marking the email
-  // FAILED rather than deleting it keeps the row that `cancel` counts when it
-  // decides whether the campaign is still reversible.
+  // in this queue and would otherwise ship regardless. Marking the email FAILED
+  // rather than deleting it keeps the row that `cancel` counts when it decides
+  // whether the campaign is still reversible.
   if (email.campaign && email.campaign.status !== CampaignStatus.SENDING) {
     signale.warn(
       `[EMAIL-PROCESSOR] Campaign ${email.campaignId} is ${email.campaign.status}, skipping email ${emailId}`,
@@ -170,7 +166,6 @@ export async function processEmailJob(emailId: string): Promise<void> {
     return;
   }
 
-  // Check if project is disabled
   if (email.project.disabled) {
     signale.warn(`[EMAIL-PROCESSOR] Project ${email.projectId} is disabled, cancelling email ${emailId}`);
     await prisma.email.update({
@@ -191,7 +186,6 @@ export async function processEmailJob(emailId: string): Promise<void> {
   }
 
   try {
-    // Update status to sending
     await prisma.email.update({
       where: {id: emailId},
       data: {status: EmailStatus.SENDING},
@@ -235,7 +229,6 @@ export async function processEmailJob(emailId: string): Promise<void> {
     const fromName = email.fromName || email.project.name;
     const fromEmail = email.from;
 
-    // Parse custom headers from JSON
     const customHeaders =
       email.headers && typeof email.headers === 'object' && !Array.isArray(email.headers)
         ? (email.headers as Record<string, string>)
@@ -262,12 +255,10 @@ export async function processEmailJob(emailId: string): Promise<void> {
       customHeaders: publicHeaders,
     });
 
-    // Build recipient with name if available
     const recipient: {name?: string; email: string} | string = email.toName
       ? {name: email.toName, email: recipientEmail}
       : recipientEmail;
 
-    // Determine tracking based on project settings and email type
     const shouldTrack = EmailService.shouldTrackEmail(email.project.tracking, email.sourceType);
 
     // Check for phishing/dangerous content before sending
@@ -280,7 +271,6 @@ export async function processEmailJob(emailId: string): Promise<void> {
     );
 
     if (phishingCheck.shouldDisable) {
-      // Disable project immediately
       await SecurityService.disableProjectForPhishing(
         email.projectId,
         formattedEmail.subject,
@@ -288,7 +278,6 @@ export async function processEmailJob(emailId: string): Promise<void> {
         'Phishing content detected',
       );
 
-      // Mark email as failed
       await prisma.email.update({
         where: {id: emailId},
         data: {
@@ -301,7 +290,6 @@ export async function processEmailJob(emailId: string): Promise<void> {
       throw new Error(`Project ${email.projectId} has been disabled due to a policy violation`);
     }
 
-    // Send via AWS SES
     const result = await sendRawEmail({
       from: {
         name: fromName,
@@ -316,6 +304,7 @@ export async function processEmailJob(emailId: string): Promise<void> {
       headers: outboundHeaders,
       tracking: shouldTrack,
       attachments: email.attachments as {filename: string; content: string; contentType: string}[] | null,
+      projectId: email.projectId,
     });
 
     // Mark as sent with SES message ID.
@@ -363,6 +352,13 @@ export async function processEmailJob(emailId: string): Promise<void> {
       await CampaignService.countCampaignSent(email.campaignId);
     }
 
+    // Deletion-proof counts for quota and abuse checks: both are otherwise counted from
+    // Email rows, which deleting the contacts just mailed removes. Neither call throws.
+    await BillingLimitService.recordSent(email.projectId, email.sourceType);
+    if (!isMailboxSimulatorAddress(recipientEmail)) {
+      await SecurityService.recordSent(email.projectId);
+    }
+
     // Record usage for billing (pay-per-email)
     // Uses email ID as idempotency key to prevent double-charging on retries
     // Charge 2 emails if attachments are present
@@ -391,7 +387,6 @@ export async function processEmailJob(emailId: string): Promise<void> {
   } catch (error) {
     signale.error(`[EMAIL-PROCESSOR] Failed to send email ${emailId}:`, error);
 
-    // Mark as failed
     await prisma.email.update({
       where: {id: emailId},
       data: {

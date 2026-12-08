@@ -12,10 +12,7 @@ import {ProjectService} from '../services/ProjectService.js';
 import {UserService} from '../services/UserService.js';
 
 /**
- * Middleware to check if this unsubscribe is authenticated on the dashboard
- * @param req
- * @param res
- * @param next
+ * Middleware requiring a dashboard session JWT; sets res.locals.auth to that user
  */
 export const isAuthenticated = (req: Request, res: Response, next: NextFunction) => {
   res.locals.auth = {type: 'jwt', userId: parseJwt(req)};
@@ -25,8 +22,7 @@ export const isAuthenticated = (req: Request, res: Response, next: NextFunction)
 
 export const jwt = {
   /**
-   * Extracts a unsubscribe id from a jwt
-   * @param token The JWT token
+   * The user id a JWT was signed for, or null when it is invalid or expired
    */
   verify(token: string): string | null {
     try {
@@ -38,19 +34,11 @@ export const jwt = {
       return null;
     }
   },
-  /**
-   * Signs a JWT token
-   * @param id The user's ID to sign into a jwt token
-   */
   sign(id: string): string {
     return jsonwebtoken.sign({id}, JWT_SECRET, {
       expiresIn: '168h',
     });
   },
-  /**
-   * Find out when a JWT expires
-   * @param token The user's jwt token
-   */
   expires(token: string): dayjs.Dayjs {
     const {exp} = jsonwebtoken.verify(token, JWT_SECRET) as {
       exp?: number;
@@ -68,7 +56,6 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
  * cookie is attached to cross-site form submissions, any route trusting the cookie alone is open to CSRF
  * without this check. Browsers always send `Origin` on non-GET requests, so a missing header means a
  * non-browser client, which cannot carry a victim's cookie. `Origin: null` is rejected.
- * @param request The express request object
  */
 export function assertTrustedOrigin(request: Request): void {
   if (SAFE_METHODS.has(request.method)) {
@@ -84,7 +71,6 @@ export function assertTrustedOrigin(request: Request): void {
 
 /**
  * Parse a user's ID from the request JWT token
- * @param request The express request object
  */
 export function parseJwt(request: Request): string {
   assertTrustedOrigin(request);
@@ -107,13 +93,9 @@ export function parseJwt(request: Request): string {
 /**
  * Middleware to require public API key authentication (for /v1/track endpoint only)
  * Validates that the request has a valid public key and sets the project
- * @param req
- * @param res
- * @param next
  */
 export const requirePublicKey = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    // Get API key from Authorization header
     const authHeader = req.headers.authorization;
 
     if (!authHeader) {
@@ -134,6 +116,17 @@ export const requirePublicKey = async (req: Request, res: Response, next: NextFu
 
     if (!apiKey) {
       throw new HttpException(401, 'API key is required in Authorization header', ErrorCode.MISSING_AUTH);
+    }
+
+    // Public-key routes are called from browser code. Rejecting secret keys by name makes a key
+    // pasted into a website fail on the first request instead of working while it sits exposed,
+    // where anyone could lift it and send email from the project.
+    if (apiKey.startsWith('sk_')) {
+      throw new HttpException(
+        401,
+        'Secret keys (sk_*) cannot be used on this endpoint: it is meant for browser code, where a secret key would be exposed. Use your public key (pk_*) instead, and rotate the secret key if it was ever shipped to a browser.',
+        ErrorCode.INVALID_API_KEY,
+      );
     }
 
     // Look up project by public key only
@@ -176,13 +169,9 @@ export const requirePublicKey = async (req: Request, res: Response, next: NextFu
 /**
  * Middleware to require secret API key authentication
  * Validates that the request has a valid secret key and sets the project
- * @param req
- * @param res
- * @param next
  */
 export const requireSecretKey = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    // Get API key from Authorization header
     const authHeader = req.headers.authorization;
 
     if (!authHeader) {
@@ -246,9 +235,6 @@ export const requireSecretKey = async (req: Request, res: Response, next: NextFu
  * Middleware to require authentication - supports both JWT and secret API key
  * For JWT: requires X-Project-Id header and validates user has access to the project
  * For API key: only accepts secret keys (sk_*), derives project from the key
- * @param req
- * @param res
- * @param next
  */
 export const requireAuth = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -356,9 +342,6 @@ export const requireAuth = async (req: Request, res: Response, next: NextFunctio
 /**
  * Middleware to require email verification
  * Must be used AFTER isAuthenticated or requireProjectAccess
- * @param req
- * @param res
- * @param next
  */
 export const requireEmailVerified = async (req: Request, res: Response, next: NextFunction) => {
   try {

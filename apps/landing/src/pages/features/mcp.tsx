@@ -237,13 +237,12 @@ export default function MCPFeature() {
             </>
           }
           subtitle={'Forty-five tools for email, contacts, segments, campaigns and workflows. Sends still ask you first.'}
-          docsHref={`${WIKI_URI}/guides/mcp-server`}
+          docsHref={`${WIKI_URI}/mcp-server`}
           docsLabel={'MCP docs'}
           artifact={<AgentSnippet copy={exchange} />}
         />
 
-        {/* Capabilities and the read/write split, as one table. These were two
-            sections that listed the same tools twice. */}
+        {/* Capabilities and the read/write split, as one table. */}
         <FeatureSection
           title={'What your agent can do'}
           intro={
@@ -294,7 +293,7 @@ export default function MCPFeature() {
 
         <FeatureCTA
           title={'Let your agent run your email.'}
-          secondary={{href: `${WIKI_URI}/guides/mcp-server`, label: 'Read the docs', external: true}}
+          secondary={{href: `${WIKI_URI}/mcp-server`, label: 'Read the docs', external: true}}
         />
 
         <MoreFeatures current={'/features/mcp'} />

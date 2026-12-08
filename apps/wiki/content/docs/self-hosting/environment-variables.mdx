@@ -1,6 +1,6 @@
 ---
-title: Environment Variables
-description: Configuration reference
+title: Environment variables
+description: Every variable a self-hosted Plunk reads, with its default
 ---
 
 ## Security & Database
@@ -95,7 +95,7 @@ Contact writes share one budget because a sync integration drives create, update
 
 ## Idempotency
 
-Callers can pass an `Idempotency-Key` header to `POST /v1/track` and `POST /v1/send` to guarantee the request runs at most once. See [Idempotency](/guides/idempotency).
+Callers can pass an `Idempotency-Key` header to `POST /v1/track` and `POST /v1/send` to guarantee the request runs at most once. See [Idempotency](/idempotency).
 
 | Variable                   | Required | Description                                                                                                                                                    | Default |
 | -------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
@@ -124,6 +124,36 @@ Enables social login. Register an OAuth app with each provider and add the crede
 | `GOOGLE_OAUTH_CLIENT` | No       | Google OAuth app client ID.     |
 | `GOOGLE_OAUTH_SECRET` | No       | Google OAuth app client secret. |
 
+## Captcha
+
+Adds a [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/) check to email and password login and signup. It turns on only when both keys are set. Create a widget in the Cloudflare dashboard and add your dashboard hostname to it. OAuth logins are not affected.
+
+| Variable               | Required | Description                                                   |
+| ---------------------- | -------- | ------------------------------------------------------------- |
+| `TURNSTILE_SITE_KEY`   | No       | Turnstile widget site key. Sent to the dashboard to render the widget. |
+| `TURNSTILE_SECRET_KEY` | No       | Turnstile widget secret key. Used by the API to verify tokens. |
+
+<Callout type="info">
+  When Turnstile is enabled, the API rejects logins and signups it cannot verify, including when Cloudflare's verification endpoint is unreachable.
+</Callout>
+
+## Two-Factor Authentication
+
+Lets users who sign in with email and password protect their account with an authenticator app (TOTP) and single-use recovery codes. They turn it on from their account page; see [Two-factor authentication](/two-factor-authentication) for how it works for them. Google and GitHub logins are not affected: those accounts rely on the provider's own two-factor settings.
+
+| Variable                    | Required | Description                                                                                                                         | Default |
+| --------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `TWO_FACTOR_ENABLED`        | No       | When `true`, users can set up two-factor authentication. The API refuses to start if it is `true` without a valid encryption key.   | `false` |
+| `TWO_FACTOR_ENCRYPTION_KEY` | No       | 32 random bytes, base64-encoded. Encrypts the stored authenticator secrets and recovery codes. Generate with `openssl rand -base64 32`. | —       |
+
+<Callout type="warn">
+  Never change `TWO_FACTOR_ENCRYPTION_KEY` once users have set up two-factor authentication: the stored secrets can no longer be read, and those users cannot log in. Turning `TWO_FACTOR_ENABLED` off does not remove anyone's second factor either; users who set one up are still asked for it at login.
+</Callout>
+
+<Callout type="info">
+  A user who loses both their authenticator and their recovery codes cannot sign in. To let them back in, delete their rows from the `mfa_factors` and `mfa_recovery_codes` tables; they can then log in with their password and set up two-factor authentication again.
+</Callout>
+
 ## Stripe
 
 Required if you want to enable billing features. All Stripe variables must be set together for billing to activate.
@@ -135,7 +165,7 @@ Required if you want to enable billing features. All Stripe variables must be se
 | `STRIPE_PRICE_EMAIL_USAGE` | No       | Stripe price ID for metered pay-per-email usage.    |
 | `STRIPE_METER_EVENT_NAME`  | No       | Stripe meter event name.                            | `emails` (default) |
 
-Checkout collects nothing upfront. Right after it completes, Plunk places a single charge of 2.00 (in the customer's billing currency) to confirm the card accepts off-session, merchant-initiated payments. This charge is created directly rather than from a price ID, so there's no variable for it. It's credited back to the customer's Stripe balance once verification succeeds. The same check runs whenever the customer changes their default card, which requires the `customer.updated` and `customer.subscription.updated` events on your Stripe webhook endpoint. See [Billing](/concepts/billing) for the customer-facing description.
+Checkout collects nothing upfront. Right after it completes, Plunk places a single charge of 2.00 (in the customer's billing currency) to confirm the card accepts off-session, merchant-initiated payments. This charge is created directly rather than from a price ID, so there's no variable for it. It's credited back to the customer's Stripe balance once verification succeeds. The same check runs whenever the customer changes their default card, which requires the `customer.updated` and `customer.subscription.updated` events on your Stripe webhook endpoint. See [Billing](/billing) for the customer-facing description.
 
 <Callout type="info">
   `STRIPE_PRICE_ONBOARDING` has been removed. The separate one-time onboarding fee no longer exists, so you can delete the variable from your environment; it's ignored if still set.

@@ -22,26 +22,19 @@ import {
   Progress,
 } from '@plunk/ui';
 import {AlertCircle, AlertTriangle, Check} from 'lucide-react';
-import {AnimatePresence, motion} from 'framer-motion';
 import type {z} from 'zod';
 import {type BillingLimitsData, type CategoryLimit, useBillingLimits} from '../lib/hooks/useBillingLimits';
 import {network} from '../lib/network';
+import {StatusMessage} from './StatusMessage';
 
 // Price per email in the smallest currency unit (e.g., cents for USD/EUR)
 const PRICE_PER_EMAIL = 0.1; // 0.001 USD/EUR = 0.1 cents
 
-/**
- * Calculate the monetary cost for a given number of emails
- * @param emailCount - Number of emails
- * @param currency - Currency code (e.g., 'usd', 'eur')
- * @returns Formatted currency string
- */
 const formatEmailCost = (emailCount: number, currency: string | null): string => {
   if (!currency) {
     return '';
   }
 
-  // Calculate cost in smallest currency unit (cents)
   const costInCents = emailCount * PRICE_PER_EMAIL;
 
   try {
@@ -70,7 +63,6 @@ export function BillingLimits({projectId, tier, billingEnabled}: BillingLimitsPr
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Fetch billing limits using SWR (fetch for both free and paid tiers when billing is enabled)
   const {limitsData, isLoading, mutate} = useBillingLimits(projectId, billingEnabled);
 
   const form = useForm<LimitsFormValues>({
@@ -83,7 +75,6 @@ export function BillingLimits({projectId, tier, billingEnabled}: BillingLimitsPr
     },
   });
 
-  // Update form when limits data changes
   useEffect(() => {
     if (limitsData) {
       form.reset({
@@ -106,12 +97,10 @@ export function BillingLimits({projectId, tier, billingEnabled}: BillingLimitsPr
         values,
       );
 
-      // Revalidate SWR cache
       await mutate();
       setIsEditing(false);
       setSuccessMessage('Billing limits updated');
 
-      // Clear success message after 3 seconds
       setTimeout(() => setSuccessMessage(null), 3000);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : 'Couldn’t save your billing limits. Try again.');
@@ -134,7 +123,6 @@ export function BillingLimits({projectId, tier, billingEnabled}: BillingLimitsPr
   // Free tier projects can view their usage but can't edit limits
   const canEditLimits = tier === 'paid';
 
-  // If billing is not enabled, don't show the component
   if (!billingEnabled) {
     return null;
   }
@@ -167,7 +155,6 @@ export function BillingLimits({projectId, tier, billingEnabled}: BillingLimitsPr
       </CardHeader>
       <CardContent>
         <div className="space-y-6">
-          {/* Free tier info banner */}
           {tier !== 'paid' && limitsData && (
             <Alert>
               <AlertCircle className="h-4 w-4" />
@@ -180,31 +167,8 @@ export function BillingLimits({projectId, tier, billingEnabled}: BillingLimitsPr
             </Alert>
           )}
 
-          {/* Success/Error Messages */}
-          <AnimatePresence mode="wait">
-            {successMessage && (
-              <motion.div
-                initial={{opacity: 0, y: -10}}
-                animate={{opacity: 1, y: 0}}
-                exit={{opacity: 0}}
-                className="p-3 bg-green-50 border border-green-200 rounded-lg text-sm text-green-800"
-              >
-                {successMessage}
-              </motion.div>
-            )}
-            {errorMessage && (
-              <motion.div
-                initial={{opacity: 0, y: -10}}
-                animate={{opacity: 1, y: 0}}
-                exit={{opacity: 0}}
-                className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800"
-              >
-                {errorMessage}
-              </motion.div>
-            )}
-          </AnimatePresence>
+          <StatusMessage success={successMessage} error={errorMessage} />
 
-          {/* Usage Display (when not editing) */}
           {!isEditing && limitsData && (
             <div className="space-y-4">
               {/* For free tier, show total usage across all categories */}
@@ -235,7 +199,6 @@ export function BillingLimits({projectId, tier, billingEnabled}: BillingLimitsPr
             </div>
           )}
 
-          {/* Edit Form */}
           {isEditing && (
             <Form {...form}>
               <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
@@ -403,7 +366,6 @@ const UsageDisplay = memo(function UsageDisplay({category, usage, currency}: Usa
 
   const limitText = usage.limit === null ? 'Unlimited' : usage.limit.toLocaleString();
 
-  // Calculate monetary values
   const usageCost = currency ? formatEmailCost(usage.usage, currency) : null;
   const limitCost = currency && usage.limit !== null ? formatEmailCost(usage.limit, currency) : null;
 

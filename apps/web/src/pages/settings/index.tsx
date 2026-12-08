@@ -30,7 +30,6 @@ import {
   TabsList,
   TabsTrigger,
 } from '@plunk/ui';
-import {AnimatePresence, motion} from 'framer-motion';
 import {NextSeo} from 'next-seo';
 import {
   AlertTriangle,
@@ -64,6 +63,7 @@ import {useConfig} from '../../lib/hooks/useConfig';
 import {useUser} from '../../lib/hooks/useUser';
 import {useProjectSecurity} from '../../lib/hooks/useProjectSecurity';
 import useSWR from 'swr';
+import {StatusMessage} from '../../components/StatusMessage';
 
 type TabId = 'general' | 'billing' | 'domains' | 'smtp' | 'data' | 'team' | 'security';
 
@@ -110,10 +110,7 @@ export default function Settings() {
   type SettingsDialog = {type: 'none'} | {type: 'regenerate'} | {type: 'delete'} | {type: 'reset'};
   const [dialog, setDialog] = useState<SettingsDialog>({type: 'none'});
   const [isLoadingBilling, setIsLoadingBilling] = useState(false);
-  const [selectedCurrency, setSelectedCurrency] = useState<string>('auto');
-  const [showCurrencySelector, setShowCurrencySelector] = useState(false);
 
-  // Fetch current user's membership for the active project
   const {data: membershipData} = useSWR<{
     success: boolean;
     data: Array<{userId: string; email: string; role: 'OWNER' | 'ADMIN' | 'MEMBER'}>;
@@ -126,6 +123,11 @@ export default function Settings() {
 
   const billingEnabled = config?.features.billing.enabled ?? false;
   const billingPause = activeProject?.disabled ? BILLING_PAUSE_COPY[activeProject.disabledReason ?? ''] : undefined;
+  // A subscription on an outdated price; starting checkout again replaces it.
+  const {data: billingUpdate} = useSWR<{required: boolean}>(
+    billingEnabled && activeProject?.subscription ? `/users/@me/projects/${activeProject.id}/billing-update` : null,
+    {revalidateOnFocus: false},
+  );
   const smtpEnabled = config?.features.smtp.enabled ?? false;
   const trackingToggleEnabled = config?.features.email.trackingToggleEnabled ?? false;
   const smtpConfig = smtpEnabled
@@ -137,17 +139,14 @@ export default function Settings() {
       }
     : {enabled: false as const};
 
-  // Get current tab from URL or default to 'general'
   const currentTab = (router.query.tab as TabId) || 'general';
 
-  // Set default tab in URL if none is present
   useEffect(() => {
     if (!router.query.tab && router.isReady) {
       router.replace('/settings?tab=general', undefined, {shallow: true});
     }
   }, [router]);
 
-  // Handler to change tabs and update URL
   const handleTabChange = (newTab: string) => {
     router.push(`/settings?tab=${newTab}`, undefined, {shallow: true});
   };
@@ -160,7 +159,6 @@ export default function Settings() {
       // Use setTimeout to defer state update, avoiding synchronous setState in effect
       const timer = setTimeout(() => {
         setSuccessMessage('Subscription active. Billing details may take a minute to appear.');
-        // Clear message and URL after 5 seconds
         setTimeout(() => {
           setSuccessMessage(null);
           router.replace('/settings?tab=billing', undefined, {shallow: true});
@@ -171,7 +169,6 @@ export default function Settings() {
       // Use setTimeout to defer state update, avoiding synchronous setState in effect
       const timer = setTimeout(() => {
         setErrorMessage('Checkout was canceled. You can try again anytime.');
-        // Clear message and URL after 5 seconds
         setTimeout(() => {
           setErrorMessage(null);
           router.replace('/settings?tab=billing', undefined, {shallow: true});
@@ -190,7 +187,6 @@ export default function Settings() {
     },
   });
 
-  // Update form when active project changes
   useEffect(() => {
     if (activeProject) {
       form.reset({
@@ -217,12 +213,10 @@ export default function Settings() {
       // Update the active project in context without invalidating the full SWR cache
       updateActiveProject(updatedProject);
 
-      // Refresh projects list
       await projectsMutate();
 
       setSuccessMessage('Project settings updated');
 
-      // Clear success message after 3 seconds
       setTimeout(() => setSuccessMessage(null), 3000);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : 'Couldn’t save your project settings. Try again.');
@@ -241,16 +235,13 @@ export default function Settings() {
         `/users/@me/projects/${activeProject.id}/regenerate-keys`,
       );
 
-      // Update the active project in context
       setActiveProject(updatedProject);
 
-      // Refresh projects list
       await projectsMutate();
 
       setSuccessMessage('API keys regenerated');
       setDialog({type: 'none'});
 
-      // Clear success message after 3 seconds
       setTimeout(() => setSuccessMessage(null), 3000);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : 'Couldn’t regenerate your API keys. Try again.');
@@ -262,7 +253,7 @@ export default function Settings() {
     setDialog({type: 'regenerate'});
   };
 
-  const handleStartSubscription = async (currency: string = 'auto') => {
+  const handleStartSubscription = async () => {
     if (!activeProject) return;
     if (!billingEnabled) {
       setErrorMessage('Billing is disabled on this instance.');
@@ -273,15 +264,11 @@ export default function Settings() {
       setIsLoadingBilling(true);
       setErrorMessage(null);
 
-      // Build URL with optional currency parameter
-      const url =
-        currency === 'auto'
-          ? `/users/@me/projects/${activeProject.id}/checkout`
-          : `/users/@me/projects/${activeProject.id}/checkout?currency=${currency}`;
+      const response = await network.fetch<{url: string}>(
+        'POST',
+        `/users/@me/projects/${activeProject.id}/checkout`,
+      );
 
-      const response = await network.fetch<{url: string}>('POST', url);
-
-      // Redirect to Stripe checkout
       if (response.url) {
         window.location.href = response.url;
       }
@@ -307,7 +294,6 @@ export default function Settings() {
         `/users/@me/projects/${activeProject.id}/billing-portal`,
       );
 
-      // Redirect to Stripe billing portal
       if (response.url) {
         window.location.href = response.url;
       }
@@ -329,7 +315,6 @@ export default function Settings() {
       setSuccessMessage('Project reset. All campaigns, contacts, workflows, templates, and events are gone.');
       setDialog({type: 'none'});
 
-      // Refresh the page to reload data
       setTimeout(() => {
         window.location.reload();
       }, 1500);
@@ -351,10 +336,8 @@ export default function Settings() {
       setSuccessMessage('Project deleted. Redirecting…');
       setDialog({type: 'none'});
 
-      // Refresh projects list and redirect to dashboard
       await projectsMutate();
 
-      // Redirect to dashboard after a short delay
       setTimeout(() => {
         window.location.href = '/';
       }, 1500);
@@ -382,13 +365,11 @@ export default function Settings() {
       <NextSeo title="Settings" />
       <DashboardLayout>
         <div className="space-y-8">
-          {/* Header */}
           <div>
             <h1 className="text-2xl sm:text-3xl font-bold text-neutral-900">Settings</h1>
             <p className="text-neutral-500 mt-2">Settings for this project.</p>
           </div>
 
-          {/* Tabs */}
           <Tabs value={currentTab} onValueChange={handleTabChange} className="max-w-4xl">
             <TabsList>
               {buildTabs({billingEnabled, smtpEnabled}).map(tab => {
@@ -402,7 +383,6 @@ export default function Settings() {
               })}
             </TabsList>
 
-            {/* General Tab */}
             <TabsContent value="general">
               <div className="space-y-6">
               <Card>
@@ -426,7 +406,6 @@ export default function Settings() {
                         )}
                       />
 
-                      {/* Email Tracking Mode - only show if feature is available */}
                       {trackingToggleEnabled && (
                         <FormField
                           control={form.control}
@@ -467,7 +446,6 @@ export default function Settings() {
                         />
                       )}
 
-                      {/* Language Selection */}
                       <FormField
                         control={form.control}
                         name="language"
@@ -500,29 +478,7 @@ export default function Settings() {
                         )}
                       />
 
-                      {/* Success/Error Messages */}
-                      <AnimatePresence mode="wait">
-                        {successMessage && (
-                          <motion.div
-                            initial={{opacity: 0, y: -10}}
-                            animate={{opacity: 1, y: 0}}
-                            exit={{opacity: 0}}
-                            className="p-3 bg-green-50 border border-green-200 rounded-lg text-sm text-green-800"
-                          >
-                            {successMessage}
-                          </motion.div>
-                        )}
-                        {errorMessage && (
-                          <motion.div
-                            initial={{opacity: 0, y: -10}}
-                            animate={{opacity: 1, y: 0}}
-                            exit={{opacity: 0}}
-                            className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800"
-                          >
-                            {errorMessage}
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
+                      <StatusMessage success={successMessage} error={errorMessage} />
 
                       <div className="flex justify-end">
                         <Button type="submit" disabled={form.formState.isSubmitting}>
@@ -534,7 +490,6 @@ export default function Settings() {
                 </CardContent>
               </Card>
 
-              {/* API Keys - Separate Card */}
               <Card>
                 <CardHeader>
                   <div className="flex items-center justify-between">
@@ -562,7 +517,6 @@ export default function Settings() {
                 </CardContent>
               </Card>
 
-              {/* Danger Zone - Separate Card */}
               <Card className="border-red-200">
                 <CardHeader className="border-b border-red-100 bg-red-50">
                   <div className="flex items-center gap-3">
@@ -579,7 +533,6 @@ export default function Settings() {
                 </CardHeader>
                 <CardContent className="p-0">
                   <div className="divide-y divide-neutral-100">
-                    {/* Reset Project */}
                     <div className="flex items-start justify-between gap-4 px-6 py-5">
                       <div className="flex-1">
                         <div className="flex items-center gap-2 mb-1.5">
@@ -599,7 +552,6 @@ export default function Settings() {
                       </Button>
                     </div>
 
-                    {/* Delete Project */}
                     <div className="flex items-start justify-between gap-4 px-6 py-5 bg-red-50/40">
                       <div className="flex-1">
                         <div className="flex items-center gap-2 mb-1.5">
@@ -633,10 +585,8 @@ export default function Settings() {
               </div>
             </TabsContent>
 
-            {/* Billing Tab */}
             <TabsContent value="billing">
               <div className="space-y-6">
-                {/* Unpaid Invoice Banner */}
                 <UnpaidInvoiceBanner projectId={activeProject.id} hasSubscription={!!activeProject.subscription} />
 
                 <Card>
@@ -645,32 +595,9 @@ export default function Settings() {
                   </CardHeader>
                   <CardContent>
                     <div className="space-y-6">
-                      {/* Success/Error Messages */}
-                      <AnimatePresence mode="wait">
-                        {successMessage && (
-                          <motion.div
-                            initial={{opacity: 0, y: -10}}
-                            animate={{opacity: 1, y: 0}}
-                            exit={{opacity: 0}}
-                            className="p-3 bg-green-50 border border-green-200 rounded-lg text-sm text-green-800"
-                          >
-                            {successMessage}
-                          </motion.div>
-                        )}
-                        {errorMessage && (
-                          <motion.div
-                            initial={{opacity: 0, y: -10}}
-                            animate={{opacity: 1, y: 0}}
-                            exit={{opacity: 0}}
-                            className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800"
-                          >
-                            {errorMessage}
-                          </motion.div>
-                        )}
-                      </AnimatePresence>
+                      <StatusMessage success={successMessage} error={errorMessage} />
 
                       {activeProject.subscription ? (
-                        // Has subscription - show billing portal button
                         <div className="space-y-4">
                           {billingPause ? (
                             <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg">
@@ -679,6 +606,17 @@ export default function Settings() {
                                 <span className="font-medium">Sending paused: update your card</span>
                               </div>
                               <p className="text-sm text-amber-800">{billingPause}</p>
+                            </div>
+                          ) : billingUpdate?.required ? (
+                            <div className="p-4 bg-neutral-50 border border-neutral-200 rounded-lg">
+                              <div className="flex items-center gap-2 text-neutral-800 mb-2">
+                                <CreditCard className="h-5 w-5" />
+                                <span className="font-medium">Update your billing</span>
+                              </div>
+                              <p className="text-sm text-neutral-600">
+                                Plunk now bills everyone in euros, at €0.001 per email. Your card can still pay in its
+                                own currency. Your usage so far is billed on your current subscription when you switch.
+                              </p>
                             </div>
                           ) : (
                             <div className="p-4 bg-green-50 border border-green-200 rounded-lg">
@@ -693,14 +631,22 @@ export default function Settings() {
                             </div>
                           )}
 
-                          <div className="flex justify-start">
-                            <Button onClick={handleManageBilling} disabled={isLoadingBilling}>
+                          <div className="flex justify-start gap-2">
+                            {!billingPause && billingUpdate?.required && (
+                              <Button onClick={handleStartSubscription} disabled={isLoadingBilling}>
+                                {isLoadingBilling ? 'Loading…' : 'Update billing'}
+                              </Button>
+                            )}
+                            <Button
+                              onClick={handleManageBilling}
+                              disabled={isLoadingBilling}
+                              variant={!billingPause && billingUpdate?.required ? 'outline' : 'default'}
+                            >
                               {isLoadingBilling ? 'Loading…' : billingPause ? 'Update card' : 'Manage Billing'}
                             </Button>
                           </div>
                         </div>
                       ) : (
-                        // No subscription - show start subscription button
                         <div className="space-y-4">
                           <div className="p-4 bg-neutral-50 border border-neutral-200 rounded-lg">
                             <div className="flex items-center gap-2 text-neutral-800 mb-2">
@@ -708,7 +654,7 @@ export default function Settings() {
                               <span className="font-medium">No active subscription</span>
                             </div>
                             <p className="text-sm text-neutral-600">
-                              Activation places one charge of 2.00 on your card, credited back in full to your usage.
+                              Activation places one charge of €2.00 on your card, credited back in full to your usage.
                             </p>
                             <details className="group mt-2">
                               <summary className="cursor-pointer text-xs text-neutral-500 hover:text-neutral-700 transition-colors list-none">
@@ -722,52 +668,10 @@ export default function Settings() {
                             </details>
                           </div>
 
-                          <div className="flex flex-col gap-2">
-                            <div className="flex justify-start">
-                              <Button
-                                onClick={() => handleStartSubscription(selectedCurrency)}
-                                disabled={isLoadingBilling}
-                              >
-                                {isLoadingBilling ? 'Loading…' : 'Start Subscription'}
-                              </Button>
-                            </div>
-
-                            <div className="flex flex-col gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setShowCurrencySelector(!showCurrencySelector)}
-                                className="text-xs text-neutral-500 hover:text-neutral-700 transition-colors w-fit"
-                              >
-                                {showCurrencySelector ? 'Hide currency options' : 'Select a different currency'}
-                              </button>
-
-                              <AnimatePresence>
-                                {showCurrencySelector && (
-                                  <motion.div
-                                    initial={{opacity: 0, height: 0}}
-                                    animate={{opacity: 1, height: 'auto'}}
-                                    exit={{opacity: 0, height: 0}}
-                                    transition={{duration: 0.2}}
-                                    className="overflow-hidden"
-                                  >
-                                    <div className="flex items-center gap-3 pt-1">
-                                      <label className="text-sm font-medium text-neutral-600">Currency:</label>
-                                      <Select value={selectedCurrency} onValueChange={setSelectedCurrency}>
-                                        <SelectTrigger className="w-[200px]">
-                                          <SelectValue />
-                                        </SelectTrigger>
-                                        <SelectContent>
-                                          <SelectItem value="auto">Auto-detect</SelectItem>
-                                          <SelectItem value="usd">USD ($) - US Dollar</SelectItem>
-                                          <SelectItem value="eur">EUR (€) - Euro</SelectItem>
-                                          <SelectItem value="gbp">GBP (£) - British Pound</SelectItem>
-                                        </SelectContent>
-                                      </Select>
-                                    </div>
-                                  </motion.div>
-                                )}
-                              </AnimatePresence>
-                            </div>
+                          <div className="flex justify-start">
+                            <Button onClick={handleStartSubscription} disabled={isLoadingBilling}>
+                              {isLoadingBilling ? 'Loading…' : 'Start Subscription'}
+                            </Button>
                           </div>
                         </div>
                       )}
@@ -775,17 +679,14 @@ export default function Settings() {
                   </CardContent>
                 </Card>
 
-                {/* Billing Limits */}
                 <BillingLimits
                   projectId={activeProject.id}
                   tier={activeProject.subscription ? 'paid' : 'free'}
                   billingEnabled={billingEnabled}
                 />
 
-                {/* Current Month Consumption */}
                 <BillingConsumption projectId={activeProject.id} hasSubscription={!!activeProject.subscription} />
 
-                {/* Past Invoices */}
                 <BillingInvoices
                   projectId={activeProject.id}
                   hasSubscription={!!activeProject.subscription}
@@ -794,7 +695,6 @@ export default function Settings() {
               </div>
             </TabsContent>
 
-            {/* Team Tab */}
             <TabsContent value="team">
               <TeamSettings
                 projectId={activeProject.id}
@@ -803,7 +703,6 @@ export default function Settings() {
               />
             </TabsContent>
 
-            {/* Security Tab */}
             <TabsContent value="security">
               {securityMetrics ? (
                 <SecuritySettings metrics={securityMetrics} isLoading={isLoadingSecurityMetrics} />
@@ -821,17 +720,14 @@ export default function Settings() {
               )}
             </TabsContent>
 
-            {/* Domains Tab */}
             <TabsContent value="domains">
               <DomainsSettings projectId={activeProject.id} />
             </TabsContent>
 
-            {/* SMTP Tab */}
             <TabsContent value="smtp">
               <SmtpSettings smtpConfig={smtpConfig} />
             </TabsContent>
 
-            {/* Data Management Tab */}
             <TabsContent value="data">
               <DataManagementSettings />
             </TabsContent>

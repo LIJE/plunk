@@ -29,6 +29,20 @@ import {Keys} from '../services/keys.js';
 import {CatchAsync} from '../utils/asyncHandler.js';
 import signale from 'signale';
 
+/**
+ * A live subscription on a price other than the current one, with no schedule already moving it
+ * across. Stripe fixes a subscription's currency and won't mix currencies on one customer, so the
+ * only way onto the current EUR price is a fresh Checkout: such a project may subscribe again, and
+ * the checkout webhook retires the old subscription.
+ */
+async function needsBillingUpdate(subscriptionId: string): Promise<boolean> {
+  const subscription = await stripe!.subscriptions.retrieve(subscriptionId);
+  if (subscription.status === 'canceled' || subscription.status === 'incomplete_expired' || subscription.schedule) {
+    return false;
+  }
+  return subscription.items.data.some(item => item.price.id !== STRIPE_PRICE_EMAIL_USAGE);
+}
+
 @Controller('users')
 export class Users {
   @Get('@me')
@@ -201,7 +215,6 @@ export class Users {
       throw new NotAuthenticated();
     }
 
-    // Check if user is a member of any disabled project
     const {hasDisabledProject, disabledProjectNames} = await SecurityService.userHasDisabledProject(auth.userId);
     if (hasDisabledProject) {
       throw new HttpException(
@@ -213,11 +226,9 @@ export class Users {
 
     const {name} = ProjectSchemas.create.parse(req.body);
 
-    // Generate unique API keys
     const publicKey = `pk_${randomBytes(32).toString('hex')}`;
     const secretKey = `sk_${randomBytes(32).toString('hex')}`;
 
-    // Create the project
     const project = await prisma.project.create({
       data: {
         name,
@@ -232,7 +243,6 @@ export class Users {
       },
     });
 
-    // Send notification about project creation
     await NtfyService.notifyProjectCreated(project.name, project.id, auth.userId);
 
     return res.status(201).json(project);
@@ -246,10 +256,8 @@ export class Users {
     const {id} = UtilitySchemas.id.parse(req.params);
     const data = ProjectSchemas.update.parse(req.body);
 
-    // Verify user has admin/owner access to this project
     await MembershipService.requireAdminAccess(auth.userId!, id);
 
-    // Update the project
     const project = await prisma.project.update({
       where: {id},
       data,
@@ -265,14 +273,11 @@ export class Users {
     const auth = res.locals.auth;
     const {id} = UtilitySchemas.id.parse(req.params);
 
-    // Verify user has admin/owner access to this project
     await MembershipService.requireAdminAccess(auth.userId!, id);
 
-    // Generate new unique API keys
     const publicKey = `pk_${randomBytes(32).toString('hex')}`;
     const secretKey = `sk_${randomBytes(32).toString('hex')}`;
 
-    // Update the project with new keys
     const project = await prisma.project.update({
       where: {id},
       data: {
@@ -292,7 +297,6 @@ export class Users {
       },
     });
 
-    // Send notification about API key regeneration
     await NtfyService.notifyApiKeysRegenerated(project.name!, id!, auth.userId!);
 
     return res.status(200).json(project);
@@ -304,17 +308,13 @@ export class Users {
   public async createCheckoutSession(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
     const {id} = UtilitySchemas.id.parse(req.params);
-    const {currency} = req.query;
 
-    // Check if billing is enabled
     if (!STRIPE_ENABLED || !stripe) {
       return res.status(404).json({error: 'Billing is not enabled'});
     }
 
-    // Verify user has admin/owner access to this project
     await MembershipService.requireAdminAccess(auth.userId!, id);
 
-    // Get the project
     const project = await prisma.project.findUnique({
       where: {id},
     });
@@ -323,8 +323,9 @@ export class Users {
       throw new NotFound('Project not found');
     }
 
-    // If project already has a subscription, return error
-    if (project.subscription) {
+    // A subscription on the current price has nothing to change; one on an outdated price is replaced.
+    const replacesSubscription = project.subscription ?? undefined;
+    if (replacesSubscription && !(await needsBillingUpdate(replacesSubscription))) {
       return res.status(400).json({error: 'Project already has a subscription'});
     }
 
@@ -350,28 +351,34 @@ export class Users {
     const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
     const billingCycleAnchor = Math.floor(nextMonth.getTime() / 1000);
 
-    // Validate currency if provided
-    let checkoutCurrency: string | undefined;
-    if (currency && typeof currency === 'string') {
-      const validCurrencies = ['usd', 'eur', 'gbp'];
-      if (validCurrencies.includes(currency.toLowerCase())) {
-        checkoutCurrency = currency.toLowerCase();
-      } else {
-        return res.status(400).json({error: 'Invalid currency. Supported: USD, EUR, GBP'});
-      }
-    }
-
-    // Create checkout session
-    // The billing_cycle_anchor ensures the subscription is anchored to the 1st of the month
     const verificationAmount = (VERIFICATION_AMOUNT / 100).toFixed(2);
+
+    // A replacement gets a new Stripe customer: the old one may be locked to another currency, and
+    // usage is metered per customer, so the switch cannot bill an email twice or drop one.
+    const customer = replacesSubscription ? undefined : (project.customer ?? undefined);
+    const previousCustomer =
+      replacesSubscription && project.customer ? await stripe.customers.retrieve(project.customer) : null;
+    const customerEmail = previousCustomer && !previousCustomer.deleted ? previousCustomer.email : null;
+
     const session = await stripe.checkout.sessions.create({
       mode: 'subscription',
-      customer: project.customer ?? undefined, // Use existing customer if available
+      customer,
+      ...(customerEmail && {customer_email: customerEmail}),
       client_reference_id: project.id, // Store project ID for webhook
+      ...(replacesSubscription && {metadata: {replacesSubscription}}),
       line_items: lineItems,
       // Nothing is due today, but the off-session verification charge needs a saved card.
       payment_method_collection: 'always',
-      ...(checkoutCurrency && {currency: checkoutCurrency}),
+      // The price is EUR only. Adaptive Pricing shows and charges cross-border customers in their
+      // own currency, while the subscription, invoices and payouts stay in EUR.
+      adaptive_pricing: {enabled: true},
+      // Collected now so Stripe Tax can work out VAT per customer once the business leaves the
+      // Belgian small-business exemption.
+      billing_address_collection: 'required',
+      tax_id_collection: {enabled: true},
+      // Stripe only accepts customer_update with an existing customer; tax ID collection needs it
+      // to save the name and address Checkout collects onto that customer.
+      ...(customer && {customer_update: {address: 'auto', name: 'auto'}}),
       custom_fields: [
         {
           key: 'promo_code',
@@ -387,7 +394,9 @@ export class Users {
       // let it arrive unannounced on the statement.
       custom_text: {
         submit: {
-          message: `Right after checkout, we'll make one ${verificationAmount} charge in your billing currency to confirm your card supports monthly billing. It's credited to your account in full and applied to your usage.`,
+          message: replacesSubscription
+            ? 'This replaces your current subscription. Your usage so far is billed on it today, and from then on it is billed here.'
+            : `Right after checkout, we'll make one €${verificationAmount} charge to confirm your card supports monthly billing. It's credited to your account in full and applied to your usage.`,
         },
       },
       success_url: `${DASHBOARD_URI}/settings?tab=billing&success=true`,
@@ -404,15 +413,12 @@ export class Users {
     const auth = res.locals.auth;
     const {id} = UtilitySchemas.id.parse(req.params);
 
-    // Check if billing is enabled
     if (!STRIPE_ENABLED || !stripe) {
       return res.status(404).json({error: 'Billing is not enabled'});
     }
 
-    // Verify user has admin/owner access to this project
     await MembershipService.requireAdminAccess(auth.userId!, id);
 
-    // Get the project
     const project = await prisma.project.findUnique({
       where: {id},
     });
@@ -426,13 +432,35 @@ export class Users {
       return res.status(400).json({error: 'No customer found for this project'});
     }
 
-    // Create billing portal session
     const session = await stripe.billingPortal.sessions.create({
       customer: project.customer,
       return_url: `${DASHBOARD_URI}/settings?tab=billing`,
     });
 
     return res.status(200).json({url: session.url});
+  }
+
+  @Get('@me/projects/:id/billing-update')
+  @Middleware([isAuthenticated, requireEmailVerified])
+  @CatchAsync
+  public async getBillingUpdate(req: Request, res: Response, _next: NextFunction) {
+    const auth = res.locals.auth;
+    const {id} = UtilitySchemas.id.parse(req.params);
+
+    if (!STRIPE_ENABLED || !stripe) {
+      return res.status(404).json({error: 'Billing is not enabled'});
+    }
+
+    await MembershipService.requireAccess(auth.userId!, id);
+
+    const project = await prisma.project.findUnique({where: {id}, select: {subscription: true}});
+
+    if (!project) {
+      throw new NotFound('Project not found');
+    }
+
+    const required = project.subscription ? await needsBillingUpdate(project.subscription) : false;
+    return res.status(200).json({required});
   }
 
   @Get('@me/projects/:id/billing-limits')
@@ -450,10 +478,8 @@ export class Users {
       throw new NotFound('Project ID is required');
     }
 
-    // Verify user has access to this project
     await MembershipService.requireAccess(auth.userId!, id);
 
-    // Get billing limits and usage
     const limitsAndUsage = await BillingLimitService.getLimitsAndUsage(id);
 
     return res.status(200).json(limitsAndUsage);
@@ -476,10 +502,8 @@ export class Users {
 
     const data = BillingLimitSchemas.update.parse(req.body);
 
-    // Verify user has admin/owner access to this project
     await MembershipService.requireAdminAccess(auth.userId!, id);
 
-    // Get the project with current limits
     const project = await prisma.project.findUnique({
       where: {id},
       select: {
@@ -500,7 +524,6 @@ export class Users {
       return res.status(400).json({error: 'An active subscription is required to set billing limits'});
     }
 
-    // Update billing limits
     await prisma.project.update({
       where: {id},
       data: {
@@ -536,7 +559,6 @@ export class Users {
     const auth = res.locals.auth;
     const {id} = UtilitySchemas.id.parse(req.params);
 
-    // Check if billing is enabled
     if (!STRIPE_ENABLED || !stripe) {
       return res.status(404).json({error: 'Billing is not enabled'});
     }
@@ -549,7 +571,6 @@ export class Users {
       throw new NotFound('Project ID is required');
     }
 
-    // Verify user has access to this project
     await MembershipService.requireAccess(auth.userId!, id);
 
     const project = await prisma.project.findUnique({
@@ -653,7 +674,6 @@ export class Users {
     const auth = res.locals.auth;
     const {id} = UtilitySchemas.id.parse(req.params);
 
-    // Check if billing is enabled
     if (!STRIPE_ENABLED || !stripe) {
       return res.status(404).json({error: 'Billing is not enabled'});
     }
@@ -666,10 +686,8 @@ export class Users {
       throw new NotFound('Project ID is required');
     }
 
-    // Verify user has access to this project
     await MembershipService.requireAccess(auth.userId!, id);
 
-    // Get the project
     const project = await prisma.project.findUnique({
       where: {id},
       select: {
@@ -685,13 +703,11 @@ export class Users {
       return res.status(400).json({error: 'No customer found'});
     }
 
-    // Get all invoices for this customer
     const invoices = await stripe.invoices.list({
       customer: project.customer,
       limit: 100,
     });
 
-    // Check for unpaid invoices
     const unpaidInvoices = invoices.data.filter(
       invoice => invoice.status === 'open' || invoice.status === 'uncollectible',
     );
@@ -740,10 +756,8 @@ export class Users {
       throw new NotFound('Project ID is required');
     }
 
-    // Verify user has access to this project
     await MembershipService.requireAccess(auth.userId!, id);
 
-    // Get security metrics
     const metrics = await SecurityService.getProjectSecurityMetrics(id);
 
     return res.status(200).json(metrics);
@@ -764,7 +778,6 @@ export class Users {
       throw new NotFound('Project ID is required');
     }
 
-    // Verify user has admin/owner access to this project
     await MembershipService.requireAdminAccess(auth.userId!, id);
 
     // Check if project is disabled - block reset operation
@@ -777,44 +790,35 @@ export class Users {
       );
     }
 
-    // Delete all project data in a transaction
     await prisma.$transaction(async tx => {
-      // Delete all emails
       await tx.email.deleteMany({
         where: {projectId: id},
       });
 
-      // Delete all events
       await tx.event.deleteMany({
         where: {projectId: id},
       });
 
-      // Delete all campaigns
       await tx.campaign.deleteMany({
         where: {projectId: id},
       });
 
-      // Delete all workflows
       await tx.workflow.deleteMany({
         where: {projectId: id},
       });
 
-      // Delete all segments
       await tx.segment.deleteMany({
         where: {projectId: id},
       });
 
-      // Delete all contacts
       await tx.contact.deleteMany({
         where: {projectId: id},
       });
 
-      // Delete all templates
       await tx.template.deleteMany({
         where: {projectId: id},
       });
 
-      // Delete all API requests
       await tx.apiRequest.deleteMany({
         where: {projectId: id},
       });
@@ -838,7 +842,6 @@ export class Users {
       throw new NotFound('Project ID is required');
     }
 
-    // Verify user has owner or admin access to this project
     await MembershipService.requireAdminAccess(auth.userId!, id);
 
     // Get project to check for active subscription and disabled status
@@ -880,7 +883,6 @@ export class Users {
       where: {id},
     });
 
-    // Send notification about project deletion
     await NtfyService.notifyProjectDeleted(project.name, id, auth.userId);
 
     return res.status(200).json({success: true, message: 'Project deleted successfully'});
