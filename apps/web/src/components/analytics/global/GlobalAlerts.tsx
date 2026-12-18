@@ -2,7 +2,7 @@ import type {GlobalAnalyticsAlert, GlobalAnalyticsAlertSeverity} from '@plunk/ty
 import {cn} from '@plunk/ui';
 import {AlertOctagon, AlertTriangle, ChevronRight, Info} from 'lucide-react';
 
-import {formatCount, formatRate} from '../metrics';
+import {formatCount, formatRate} from '../../../lib/format';
 import {Panel, PanelEmpty, PanelError, RowsSkeleton} from '../primitives';
 
 const SEVERITY: Record<GlobalAnalyticsAlertSeverity, {icon: typeof Info; tone: string; label: string}> = {

@@ -1,8 +1,9 @@
 import type {GlobalAnalyticsOverview, GlobalAnalyticsTimeseries, GlobalMetrics} from '@plunk/types';
 
+import {formatCount} from '../../../lib/format';
 import {type GlobalAnalyticsFilters, useGlobalAnalyticsData} from '../../../lib/hooks/useGlobalAnalytics';
 import {MetricChart} from '../MetricChart';
-import {type MetricKey, computeDelta, formatCount, formatValue, metric, thresholdTone} from '../metrics';
+import {type MetricKey, computeDelta, formatValue, metric, thresholdTone} from '../metrics';
 import {
   ChartSkeleton,
   DeltaLabel,

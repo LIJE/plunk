@@ -12,6 +12,8 @@ import {
   WorkflowStepType,
   WorkflowTriggerType
 } from '@plunk/db';
+import {generateApiKey, hashApiKey, lastFour} from '@plunk/shared/api-keys';
+import type {ApiKeyPermissions} from '@plunk/shared';
 import {getPrismaClient} from './database';
 import bcrypt from 'bcrypt';
 
@@ -88,6 +90,17 @@ export interface WorkflowStepFactoryOptions {
   templateId?: string | null;
 }
 
+export interface ApiKeyFactoryOptions {
+  projectId: string;
+  name?: string;
+  fullAccess?: boolean;
+  permissions?: ApiKeyPermissions;
+  domainIds?: string[] | null;
+  expiresAt?: Date | null;
+  revokedAt?: Date | null;
+  createdById?: string | null;
+}
+
 export interface DomainFactoryOptions {
   projectId: string;
   domain?: string;
@@ -118,12 +131,16 @@ export class TestFactories {
     });
   }
 
+  /**
+   * Creates a project with a full-access "Default" key in the old `sk_` format, the way
+   * `add_api_keys` migrated existing projects. The key exists only in the returned `secret`.
+   */
   async createProject(options: ProjectFactoryOptions = {}) {
-    return this.prisma.project.create({
+    const secret = `sk_${uniqueId()}`;
+    const project = await this.prisma.project.create({
       data: {
         name: options.name || `Test Project ${uniqueId()}`,
         public: `pk_${uniqueId()}`,
-        secret: `sk_${uniqueId()}`,
         disabled: options.disabled || false,
         tracking: options.tracking ?? TrackingMode.ENABLED,
         billingLimitWorkflows: options.billingLimitWorkflows,
@@ -131,6 +148,40 @@ export class TestFactories {
         billingLimitTransactional: options.billingLimitTransactional,
       },
     });
+    await this.prisma.apiKey.create({
+      data: {
+        projectId: project.id,
+        name: 'Default',
+        hash: hashApiKey(secret),
+        lastFour: lastFour(secret),
+        format: 'LEGACY',
+      },
+    });
+    return {...project, secret};
+  }
+
+  /** A V1 key. Returns the row plus `key`, the plaintext the API would show once. */
+  async createApiKey(options: ApiKeyFactoryOptions) {
+    const key = generateApiKey();
+    const row = await this.prisma.apiKey.create({
+      data: {
+        projectId: options.projectId,
+        name: options.name ?? `Key ${uniqueId()}`,
+        hash: hashApiKey(key),
+        lastFour: lastFour(key),
+        format: 'V1',
+        fullAccess: options.fullAccess ?? true,
+        permissions: (options.permissions ?? {}) as Prisma.InputJsonValue,
+        domainRestricted: Array.isArray(options.domainIds),
+        expiresAt: options.expiresAt ?? null,
+        revokedAt: options.revokedAt ?? null,
+        createdById: options.createdById ?? null,
+        domains: options.domainIds?.length
+          ? {create: options.domainIds.map(domainId => ({domainId}))}
+          : undefined,
+      },
+    });
+    return {...row, key};
   }
 
   async createUserWithProject(userOptions: UserFactoryOptions = {}, projectOptions: ProjectFactoryOptions = {}) {

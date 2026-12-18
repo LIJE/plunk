@@ -1,40 +1,77 @@
 import type {Workflow, WorkflowExecution, WorkflowStep, WorkflowTransition} from '@plunk/db';
 import {Prisma, WorkflowExecutionStatus} from '@plunk/db';
-import {formatDuration} from '@plunk/shared';
+import {formatDuration, type WorkflowSchemas} from '@plunk/shared';
 import type {
   PaginatedResponse,
+  WorkflowExecutionsResponse,
   WorkflowExecutionWithDetails,
+  WorkflowFieldsResponse,
+  WorkflowListItem,
   WorkflowThrottle,
   WorkflowThrottleOptions,
   WorkflowWithDetails,
 } from '@plunk/types';
-import {toPrismaJson} from '@plunk/types';
 import signale from 'signale';
+import type {z} from 'zod';
 
+import {toPrismaJson} from '../database/json.js';
+import type {ApiKeyDomainRestriction} from '../middleware/authContext.js';
 import {prisma} from '../database/prisma.js';
 import {BadRequest, ConflictError, HttpException} from '../exceptions/index.js';
 import type {ListSort} from '../utils/listSort.js';
 
 import {ContactFieldService} from './ContactFieldService.js';
+import {DomainService} from './DomainService.js';
 import {EventService} from './EventService.js';
 import {NtfyService} from './NtfyService.js';
 import {WorkflowEntryService} from './WorkflowEntryService.js';
-import {WorkflowExecutionService} from './WorkflowExecutionService.js';
+import {WorkflowTriggerService} from './WorkflowTriggerService.js';
 
 export class WorkflowService {
-  private static async validateStepTemplate(projectId: string, templateId?: string | null): Promise<void> {
+  private static async validateStepTemplate(
+    projectId: string,
+    templateId?: string | null,
+    domainRestriction?: ApiKeyDomainRestriction | null,
+  ): Promise<void> {
     if (templateId === undefined || templateId === null) {
       return;
     }
 
     const template = await prisma.template.findFirst({
       where: {id: templateId, projectId},
-      select: {id: true},
+      select: {id: true, from: true},
     });
 
     if (!template) {
       throw new HttpException(404, 'Template not found');
     }
+
+    await DomainService.verifySenders([template.from], projectId, domainRestriction);
+  }
+
+  /**
+   * For a key with a sending-domain limit: refuses when any email step of the workflow sends from a
+   * domain outside it. Used where a key would make existing steps send (enable, start, duplicate).
+   */
+  private static async verifyStepSenders(
+    projectId: string,
+    workflowId: string,
+    domainRestriction?: ApiKeyDomainRestriction | null,
+  ): Promise<void> {
+    if (!domainRestriction) {
+      return;
+    }
+
+    const steps = await prisma.workflowStep.findMany({
+      where: {workflowId, templateId: {not: null}},
+      select: {template: {select: {from: true}}},
+    });
+
+    await DomainService.verifySenders(
+      steps.map(step => step.template?.from),
+      projectId,
+      domainRestriction,
+    );
   }
 
   public static async list(
@@ -44,7 +81,7 @@ export class WorkflowService {
     search?: string,
     sort: ListSort = {field: 'createdAt', direction: 'desc'},
     enabled?: boolean,
-  ): Promise<PaginatedResponse<Workflow>> {
+  ): Promise<PaginatedResponse<WorkflowListItem>> {
     const skip = (page - 1) * pageSize;
 
     const where: Prisma.WorkflowWhereInput = {
@@ -89,7 +126,7 @@ export class WorkflowService {
     ]);
 
     return {
-      data: workflows as Workflow[],
+      data: workflows,
       total,
       page,
       pageSize,
@@ -170,14 +207,7 @@ export class WorkflowService {
 
   public static async create(
     projectId: string,
-    data: {
-      name: string;
-      description?: string;
-      eventName: string;
-      enabled?: boolean;
-      allowReentry?: boolean;
-      throttle?: WorkflowThrottleOptions | null;
-    },
+    data: z.infer<typeof WorkflowSchemas.create>,
   ): Promise<Workflow> {
     if (!data.eventName?.trim()) {
       throw new HttpException(400, 'Event name is required');
@@ -212,7 +242,7 @@ export class WorkflowService {
     });
 
     if (workflow.enabled) {
-      await EventService.invalidateWorkflowCache(projectId);
+      await WorkflowTriggerService.invalidate(projectId);
     }
 
     const project = await prisma.project.findUnique({
@@ -230,17 +260,14 @@ export class WorkflowService {
   public static async update(
     projectId: string,
     workflowId: string,
-    data: {
-      name?: string;
-      description?: string;
-      triggerType?: Workflow['triggerType'];
-      triggerConfig?: Prisma.JsonValue;
-      enabled?: boolean;
-      allowReentry?: boolean;
-      throttle?: WorkflowThrottleOptions | null;
-    },
+    data: z.infer<typeof WorkflowSchemas.update>,
+    domainRestriction?: ApiKeyDomainRestriction | null,
   ): Promise<Workflow> {
     const workflow = await this.get(projectId, workflowId);
+
+    if (data.enabled === true && !workflow.enabled) {
+      await this.verifyStepSenders(projectId, workflowId, domainRestriction);
+    }
     const entry =
       data.allowReentry !== undefined || data.throttle !== undefined
         ? this.entryRules(workflow.allowReentry, data.allowReentry, data.throttle)
@@ -315,11 +342,11 @@ export class WorkflowService {
     });
 
     if (data.enabled !== undefined || updated.enabled) {
-      await EventService.invalidateWorkflowCache(projectId);
+      await WorkflowTriggerService.invalidate(projectId);
     }
 
     if (data.triggerConfig !== undefined && updated.enabled) {
-      await EventService.invalidateWorkflowCache(projectId);
+      await WorkflowTriggerService.invalidate(projectId);
     }
 
     if (data.enabled !== undefined && data.enabled !== workflow.enabled) {
@@ -361,7 +388,7 @@ export class WorkflowService {
     });
 
     if (workflow.enabled) {
-      await EventService.invalidateWorkflowCache(projectId);
+      await WorkflowTriggerService.invalidate(projectId);
     }
 
     await NtfyService.notifyWorkflowDeleted(workflow.name, workflow.project.name, projectId);
@@ -443,7 +470,7 @@ export class WorkflowService {
       });
 
       if (hadEnabled) {
-        await EventService.invalidateWorkflowCache(projectId);
+        await WorkflowTriggerService.invalidate(projectId);
       }
 
       return {deleted};
@@ -459,8 +486,14 @@ export class WorkflowService {
    * The duplicate always starts disabled to prevent accidental triggering.
    * Runtime execution state is intentionally not copied.
    */
-  public static async duplicate(projectId: string, workflowId: string): Promise<Workflow> {
+  public static async duplicate(
+    projectId: string,
+    workflowId: string,
+    domainRestriction?: ApiKeyDomainRestriction | null,
+  ): Promise<Workflow> {
     const source = await this.get(projectId, workflowId);
+
+    await this.verifyStepSenders(projectId, workflowId, domainRestriction);
 
     const transitions = await prisma.workflowTransition.findMany({
       where: {fromStep: {workflowId}},
@@ -525,14 +558,8 @@ export class WorkflowService {
   public static async addStep(
     projectId: string,
     workflowId: string,
-    data: {
-      type: WorkflowStep['type'];
-      name: string;
-      position: Prisma.JsonValue;
-      config: Prisma.JsonValue;
-      templateId?: string;
-      autoConnect?: boolean; // If true, automatically connect from the last step
-    },
+    data: z.infer<typeof WorkflowSchemas.addStep>,
+    domainRestriction?: ApiKeyDomainRestriction | null,
   ): Promise<WorkflowStep> {
     const workflow = await this.get(projectId, workflowId);
 
@@ -543,7 +570,7 @@ export class WorkflowService {
       }
     }
 
-    await this.validateStepTemplate(projectId, data.templateId);
+    await this.validateStepTemplate(projectId, data.templateId, domainRestriction);
 
     const newStep = await prisma.workflowStep.create({
       data: {
@@ -587,12 +614,8 @@ export class WorkflowService {
     projectId: string,
     workflowId: string,
     stepId: string,
-    data: {
-      name?: string;
-      position?: Prisma.JsonValue;
-      config?: Prisma.JsonValue;
-      templateId?: string | null;
-    },
+    data: z.infer<typeof WorkflowSchemas.updateStep>,
+    domainRestriction?: ApiKeyDomainRestriction | null,
   ): Promise<WorkflowStep> {
     const workflow = await this.get(projectId, workflowId);
 
@@ -622,7 +645,7 @@ export class WorkflowService {
       }
     }
 
-    await this.validateStepTemplate(projectId, data.templateId);
+    await this.validateStepTemplate(projectId, data.templateId, domainRestriction);
 
     const updateData: Prisma.WorkflowStepUpdateInput = {};
 
@@ -848,13 +871,8 @@ export class WorkflowService {
     projectId: string,
     workflowId: string,
     transitionId: string,
-    data: {
-      type: WorkflowStep['type'];
-      name: string;
-      position?: Prisma.JsonValue;
-      config: Prisma.JsonValue;
-      templateId?: string;
-    },
+    data: z.infer<typeof WorkflowSchemas.insertStep>,
+    domainRestriction?: ApiKeyDomainRestriction | null,
   ): Promise<WorkflowStep> {
     await this.get(projectId, workflowId);
 
@@ -883,7 +901,7 @@ export class WorkflowService {
       );
     }
 
-    await this.validateStepTemplate(projectId, data.templateId);
+    await this.validateStepTemplate(projectId, data.templateId, domainRestriction);
 
     return prisma.$transaction(async tx => {
       const newStep = await tx.workflowStep.create({
@@ -958,12 +976,7 @@ export class WorkflowService {
   public static async createTransition(
     projectId: string,
     workflowId: string,
-    data: {
-      fromStepId: string;
-      toStepId: string;
-      condition?: Prisma.JsonValue;
-      priority?: number;
-    },
+    data: z.infer<typeof WorkflowSchemas.createTransition>,
   ): Promise<WorkflowTransition> {
     if (data.fromStepId === data.toStepId) {
       throw new HttpException(400, 'A step cannot be connected to itself');
@@ -1131,12 +1144,15 @@ export class WorkflowService {
     workflowId: string,
     contactId: string,
     context?: Prisma.JsonValue,
+    domainRestriction?: ApiKeyDomainRestriction | null,
   ): Promise<WorkflowExecution> {
     const workflow = await this.get(projectId, workflowId);
 
     if (!workflow.enabled) {
       throw new HttpException(400, 'Workflow is not enabled');
     }
+
+    await this.verifyStepSenders(projectId, workflowId, domainRestriction);
 
     // Verify contact belongs to project
     const contact = await prisma.contact.findFirst({
@@ -1150,13 +1166,11 @@ export class WorkflowService {
       throw new HttpException(404, 'Contact not found');
     }
 
-    const triggerStep = workflow.steps.find(step => step.type === 'TRIGGER');
-
-    if (!triggerStep) {
+    if (!workflow.steps.some(step => step.type === 'TRIGGER')) {
       throw new HttpException(400, 'Workflow has no trigger step');
     }
 
-    const entry = await WorkflowEntryService.enter(workflow, contactId, triggerStep.id, context);
+    const {entry, run} = await WorkflowTriggerService.start(workflow, contactId, context);
 
     if (!entry.entered) {
       throw new ConflictError(
@@ -1167,15 +1181,12 @@ export class WorkflowService {
       );
     }
 
-    const {execution} = entry;
-
-    // Start executing the workflow asynchronously
-    // Don't await - let it run in background
-    WorkflowExecutionService.processStepExecution(execution.id, triggerStep.id).catch(error => {
+    // The run goes on after the response
+    run.catch(error => {
       signale.error('Error executing workflow:', error);
     });
 
-    return execution;
+    return entry.execution;
   }
 
   public static async listExecutions(
@@ -1184,7 +1195,7 @@ export class WorkflowService {
     page = 1,
     pageSize = 20,
     status?: WorkflowExecutionStatus,
-  ) {
+  ): Promise<WorkflowExecutionsResponse> {
     // Verify workflow belongs to project
     await this.get(projectId, workflowId);
 
@@ -1293,27 +1304,26 @@ export class WorkflowService {
     // Verify workflow exists and belongs to project
     await this.get(projectId, workflowId);
 
-    const result = await prisma.workflowExecution.updateMany({
-      where: {
-        workflowId,
-        status: {
-          in: [WorkflowExecutionStatus.RUNNING, WorkflowExecutionStatus.WAITING],
-        },
-      },
-      data: {
-        status: WorkflowExecutionStatus.CANCELLED,
-        completedAt: new Date(),
-        exitReason: 'Cancelled by user (bulk cancel)',
-      },
+    return {cancelled: await this.cancelExecutions({workflowId}, 'Cancelled by user (bulk cancel)')};
+  }
+
+  /**
+   * Cancel the executions still in progress among those matched. Jobs still queued for them do
+   * nothing when they fire, since the engine never moves a cancelled execution on.
+   */
+  public static async cancelExecutions(where: Prisma.WorkflowExecutionWhereInput, exitReason: string): Promise<number> {
+    const {count} = await prisma.workflowExecution.updateMany({
+      where: {...where, status: {in: [WorkflowExecutionStatus.RUNNING, WorkflowExecutionStatus.WAITING]}},
+      data: {status: WorkflowExecutionStatus.CANCELLED, completedAt: new Date(), exitReason},
     });
 
-    return {cancelled: result.count};
+    return count;
   }
 
   /**
    * Get all available fields for workflow conditions (contact fields + event fields)
    */
-  public static async getAvailableFields(projectId: string, eventName?: string) {
+  public static async getAvailableFields(projectId: string, eventName?: string): Promise<WorkflowFieldsResponse> {
     const {fields: contactFieldsWithTypes} = await ContactFieldService.list(projectId);
 
     const contactFields = contactFieldsWithTypes.map(f => ({

@@ -3,6 +3,7 @@ import {ActionSchemas} from '@plunk/shared';
 import type {SendEmailResult} from '@plunk/types';
 import type {NextFunction, Request, Response} from 'express';
 import {requirePublicKey, requireSecretKey} from '../middleware/auth.js';
+import {anySecretKey, assertApiKeyPermission, requirePermission} from '../middleware/permissions.js';
 import {idempotency} from '../middleware/idempotency.js';
 import {sendRateLimit, trackRateLimit} from '../middleware/rateLimit.js';
 import {prisma} from '../database/prisma.js';
@@ -12,9 +13,9 @@ import {EmailService} from '../services/EmailService.js';
 import {EmailVerificationService} from '../services/EmailVerificationService.js';
 import {EventService} from '../services/EventService.js';
 import {ThrottleService} from '../services/ThrottleService.js';
+import {templateVariables} from '../services/templateVariables.js';
 import {NotFound, ValidationError} from '../exceptions/index.js';
 import {CatchAsync} from '../utils/asyncHandler.js';
-import {DASHBOARD_URI} from '../app/constants.js';
 
 /**
  * Public API Actions Controller
@@ -63,19 +64,7 @@ export class Actions {
     // Zod validation - errors automatically handled by global error handler
     const {event, email, subscribed, data} = ActionSchemas.track.parse(req.body);
 
-    if (EventService.isReservedEvent(event)) {
-      throw new ValidationError(
-        [
-          {
-            field: 'event',
-            message: `Event name "${event}" is reserved for system use and cannot be manually tracked`,
-            code: 'reserved_event',
-            received: event,
-          },
-        ],
-        'Cannot track reserved system event',
-      );
-    }
+    EventService.assertNotReserved(event, 'event');
 
     // Create or update contact with persistent data only
     // ContactService.upsert will filter out non-persistent fields
@@ -181,7 +170,7 @@ export class Actions {
    * }
    */
   @Post('send')
-  @Middleware([requireSecretKey, sendRateLimit, idempotency])
+  @Middleware([requireSecretKey, requirePermission('emails', 'write'), sendRateLimit, idempotency])
   @CatchAsync
   public async send(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
@@ -189,6 +178,12 @@ export class Actions {
     // Zod validation - errors automatically handled by global error handler
     const {to, subject, body, subscribed, name, from, reply, headers, data, template, attachments, delivery} =
       ActionSchemas.send.parse(req.body);
+
+    // `subscribed` changes marketing consent, which is a contact change rather than a send.
+    if (subscribed !== undefined) {
+      assertApiKeyPermission(res, 'contacts', 'write');
+    }
+
     const scheduledFor = delivery?.at;
     const throttle = delivery?.throttle;
 
@@ -271,7 +266,7 @@ export class Actions {
       );
     }
 
-    await DomainService.verifyEmailDomain(emailFrom, auth.projectId);
+    await DomainService.verifyEmailDomain(emailFrom, auth.projectId, auth.domainRestriction);
 
     const replyToEmail = emailReplyTo;
 
@@ -317,20 +312,10 @@ export class Actions {
       // Existing contacts preserve their subscription state unless explicitly changed
       const contact = await ContactService.upsert(auth.projectId, recipient.email, recipientData, subscribed, false);
 
-      // Get merged data including non-persistent fields for template rendering
-      const mergedData = ContactService.getMergedData(contact, data as Record<string, unknown> | undefined);
-
-      // Add system variables (email, unsubscribe URLs, etc.) to merged data
-      // These are always available for template rendering
-      const dataWithSystemVars = {
-        ...mergedData,
-        id: contact.id,
-        email: contact.email,
-        data: mergedData, // Also available as nested data for {{data.fieldName}} syntax
-        unsubscribeUrl: `${DASHBOARD_URI}/unsubscribe/${contact.id}`,
-        subscribeUrl: `${DASHBOARD_URI}/subscribe/${contact.id}`,
-        manageUrl: `${DASHBOARD_URI}/manage/${contact.id}`,
-      };
+      // Includes this request's non-persistent fields, which are never saved on the contact
+      const dataWithSystemVars = templateVariables(contact, {
+        transient: data as Record<string, unknown> | undefined,
+      });
 
       // Render template placeholders against the contact/request data.
       //
@@ -373,7 +358,8 @@ export class Actions {
       let email;
 
       try {
-        email = await EmailService.sendTransactionalEmail({
+        email = await EmailService.enqueue({
+          kind: 'transactional',
           projectId: auth.projectId,
           contactId: contact.id,
           subject: renderedSubject,
@@ -386,6 +372,7 @@ export class Actions {
           attachments: attachments || undefined,
           templateId: templateId,
           scheduledFor,
+          apiKeyId: auth.apiKeyId,
         });
       } catch (error) {
         // Refused (billing limit, marketing template to an unsubscribed contact): nothing was
@@ -460,7 +447,8 @@ export class Actions {
    * }
    */
   @Post('verify')
-  @Middleware([requireSecretKey])
+  // Checks an address and touches no project data, so any secret key may call it.
+  @Middleware([requireSecretKey, anySecretKey])
   @CatchAsync
   public async verify(req: Request, res: Response, _next: NextFunction) {
     // Zod validation - errors automatically handled by global error handler

@@ -3,8 +3,9 @@ import {Badge, Input} from '@plunk/ui';
 import {Search} from 'lucide-react';
 import {useMemo} from 'react';
 
+import {formatCount, formatRate} from '../../../lib/format';
 import {type Column, RateTable} from '../RateTable';
-import {computeDelta, formatCount, formatRate, metric, thresholdTone} from '../metrics';
+import {computeDelta, metric, thresholdTone} from '../metrics';
 import {DeltaLabel, Panel, PanelEmpty, PanelError, RowsSkeleton} from '../primitives';
 
 /** Rates below this volume are greyed out and sorted last, as on the per-project tables */

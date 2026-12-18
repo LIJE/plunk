@@ -296,7 +296,6 @@ describe('GlobalAnalyticsService', () => {
       id: `bulk-${userId}-${i}`,
       name: `Bulk ${String(i).padStart(3, '0')}`,
       public: `pk_bulk_${userId}_${i}`,
-      secret: `sk_bulk_${userId}_${i}`,
     }));
     await prisma.project.createMany({data: many});
     await prisma.membership.createMany({data: many.map(p => ({userId, projectId: p.id, role: 'MEMBER' as const}))});

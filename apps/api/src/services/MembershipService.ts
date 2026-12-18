@@ -1,10 +1,23 @@
 import type {Membership} from '@plunk/db';
-import type {DisabledProjectInfo, MemberWithEmail, OwnerInfo} from '@plunk/types';
+import {sendPlatformEmail} from '@plunk/email';
+import type {MemberWithEmail} from '@plunk/types';
+import type {ReactElement} from 'react';
+import signale from 'signale';
 
 import {prisma} from '../database/prisma.js';
 import {redis, REDIS_ONE_MINUTE, wrapRedis} from '../database/redis.js';
 import {HttpException} from '../exceptions/index.js';
 import {Keys} from './keys.js';
+
+export interface DisabledProjectInfo {
+  hasDisabledProject: boolean;
+  disabledProjectNames: string[];
+}
+
+export interface OwnerInfo {
+  userId: string;
+  email: string;
+}
 
 const FIVE_MINUTES_IN_SECONDS = 5 * 60;
 
@@ -127,6 +140,19 @@ export class MembershipService {
       role: m.role,
       createdAt: m.createdAt,
     }));
+  }
+
+  /**
+   * Email every member of a project. Never throws: a notification that fails to send must not
+   * undo or interrupt the change it reports.
+   */
+  public static async emailMembers(projectId: string, subject: string, template: ReactElement): Promise<void> {
+    try {
+      const members = await this.getMembers(projectId);
+      await Promise.all(members.map(member => sendPlatformEmail(member.email, subject, template)));
+    } catch (error) {
+      signale.error(`[MEMBERS] Failed to email the members of project ${projectId} (${subject}):`, error);
+    }
   }
 
   /**

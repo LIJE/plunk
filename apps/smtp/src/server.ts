@@ -13,17 +13,21 @@ import {
 import fs from 'fs';
 import path from 'path';
 
-import {prisma} from './database/prisma.js';
+import {maxAttachmentSizeMb, maxMessageBytes} from '@plunk/shared';
+
+import {authenticateSmtpKey, checkSmtpSender} from './auth.js';
+import type {SmtpKey} from './auth.js';
+import {fromApiError, REJECTED, SmtpError, TOO_LARGE, TOO_MANY_RECIPIENTS, TRY_AGAIN} from './errors.js';
 import {extractCustomHeaders, toApiAttachments} from './message.js';
 
-const API_URI = process.env.API_URI ?? 'http://localhost:3000';
-const SMTP_DOMAIN = process.env.SMTP_DOMAIN ?? '';
-const MAX_RECIPIENTS = parseInt(process.env.MAX_RECIPIENTS ?? '5', 10);
-const MAX_ATTACHMENT_SIZE_MB = parseInt(process.env.MAX_ATTACHMENT_SIZE_MB ?? '10', 10);
-const PORT_SECURE = parseInt(process.env.PORT_SECURE ?? '465', 10);
-const PORT_SUBMISSION = parseInt(process.env.PORT_SUBMISSION ?? '587', 10);
-const CERT_PATH = process.env.CERT_PATH ?? '/certs';
-const ACME_JSON_PATH = process.env.ACME_JSON_PATH ?? path.join(CERT_PATH, 'acme.json');
+// `||`, not `??`: docker compose passes a setting left out of .env as an empty string
+const API_URI = process.env.API_URI || 'http://localhost:8080';
+const SMTP_DOMAIN = process.env.SMTP_DOMAIN || '';
+const MAX_RECIPIENTS = parseInt(process.env.MAX_RECIPIENTS || '5', 10);
+const PORT_SECURE = parseInt(process.env.PORT_SECURE || '465', 10);
+const PORT_SUBMISSION = parseInt(process.env.PORT_SUBMISSION || '587', 10);
+const CERT_PATH = process.env.CERT_PATH || '/certs';
+const ACME_JSON_PATH = process.env.ACME_JSON_PATH || path.join(CERT_PATH, 'acme.json');
 const PEM_KEY_PATH = path.join(CERT_PATH, 'privkey.pem');
 const PEM_CERT_PATH = path.join(CERT_PATH, 'fullchain.pem');
 const CERT_WATCH_INTERVAL_MS = 60 * 1000;
@@ -32,7 +36,8 @@ const CERT_SETTLE_MS = 5 * 1000;
 
 // Extended session interface to store authenticated project
 interface ExtendedSession extends SMTPServerSession {
-  user?: string;
+  /** The key that authenticated this connection; `user` holds its id. */
+  apiKey?: SmtpKey;
   address?: string;
   envelope: {
     mailFrom: SMTPServerAddress | false;
@@ -266,7 +271,7 @@ function watchCertificates(
 
 /**
  * Authentication handler
- * Validates API key against the database
+ * Checks the password as a secret API key (see auth.ts) and keeps the key on the session
  */
 async function handleAuth(
   auth: SMTPServerAuthentication,
@@ -275,26 +280,17 @@ async function handleAuth(
 ): Promise<void> {
   try {
     if (auth.username?.toLowerCase() !== 'plunk') {
-      return callback(new Error('Invalid username'));
+      return callback(new SmtpError('Invalid username', 535));
     }
 
-    const project = await prisma.project.findUnique({
-      where: {
-        secret: auth.password,
-      },
-      select: {
-        id: true,
-        secret: true,
-      },
-    });
+    const key = await authenticateSmtpKey(auth.password ?? '');
 
-    if (!project) {
-      return callback(new Error('Invalid API key'));
-    }
-
-    // Store the API key in the session for later use
-    callback(null, {user: project.secret});
+    session.apiKey = key;
+    callback(null, {user: key.apiKeyId});
   } catch (error) {
+    if (error instanceof SmtpError) {
+      return callback(error);
+    }
     signale.error('Authentication error:', error);
     callback(new Error('Authentication failed'));
   }
@@ -302,7 +298,7 @@ async function handleAuth(
 
 /**
  * MAIL FROM handler
- * Validates that the sender domain belongs to the authenticated project and is verified
+ * Validates that the sender domain belongs to the key's project, is verified, and is allowed for the key
  */
 async function handleMailFrom(
   address: SMTPServerAddress,
@@ -310,36 +306,18 @@ async function handleMailFrom(
   callback: (err?: Error | null) => void,
 ): Promise<void> {
   try {
-    const senderDomain = address.address.split('@')[1];
-
-    const project = await prisma.project.findUnique({
-      where: {
-        secret: session.user,
-      },
-      select: {
-        id: true,
-      },
-    });
-
-    if (!project) {
-      return callback(new Error('Invalid session'));
+    if (!session.apiKey) {
+      return callback(new SmtpError('Invalid session', 530));
     }
 
-    const domain = await prisma.domain.findFirst({
-      where: {
-        projectId: project.id,
-        domain: senderDomain,
-        verified: true,
-      },
-    });
-
-    if (!domain) {
-      return callback(new Error('Sender domain is not verified or not associated with your account'));
-    }
+    await checkSmtpSender(session.apiKey, address.address);
 
     session.address = address.address;
     callback();
   } catch (error) {
+    if (error instanceof SmtpError) {
+      return callback(error);
+    }
     signale.error('MAIL FROM error:', error);
     callback(new Error('Failed to validate sender'));
   }
@@ -355,7 +333,7 @@ function handleRcptTo(
   callback: (err?: Error | null) => void,
 ): void {
   if (session.envelope.rcptTo.length >= MAX_RECIPIENTS) {
-    return callback(new Error(`Maximum ${MAX_RECIPIENTS} recipients allowed`));
+    return callback(new SmtpError(`Maximum ${MAX_RECIPIENTS} recipients allowed`, TOO_MANY_RECIPIENTS));
   }
   callback();
 }
@@ -371,31 +349,36 @@ function handleData(
 ): void {
   // keepCidLinks: leave cid: image links in the HTML so inline images can be sent inline
   simpleParser(stream, {keepCidLinks: true}, async (err, parsed) => {
+    // smtp-server flags a message over `size` but still hands it over
+    if (stream.sizeExceeded) {
+      return callback(new SmtpError(`Message too large: attachments may total ${maxAttachmentSizeMb()} MB`, TOO_LARGE));
+    }
+
     if (err) {
       signale.error('Email parsing error:', err);
-      return callback(new Error('Failed to parse email'));
+      return callback(new SmtpError('Failed to parse email', REJECTED));
     }
 
     if (!parsed.from && !session.address) {
-      return callback(new Error('Email must have a sender'));
+      return callback(new SmtpError('Email must have a sender', REJECTED));
     }
 
     if (!session.envelope.rcptTo || session.envelope.rcptTo.length === 0) {
-      return callback(new Error('Email must have at least one recipient'));
+      return callback(new SmtpError('Email must have at least one recipient', REJECTED));
     }
 
     if (!parsed.subject || parsed.subject.trim() === '') {
-      return callback(new Error('Email must have a subject'));
+      return callback(new SmtpError('Email must have a subject', REJECTED));
     }
 
     // Validate subject length (RFC 5322 recommends < 78 chars per line, but max is 998)
     if (parsed.subject.length > 998) {
-      return callback(new Error('Subject line is too long (max 998 characters)'));
+      return callback(new SmtpError('Subject line is too long (max 998 characters)', REJECTED));
     }
 
     const bodyContent = parsed.html || parsed.text;
     if (!bodyContent || (typeof bodyContent === 'string' && bodyContent.trim() === '')) {
-      return callback(new Error('Email must have a body (HTML or text content)'));
+      return callback(new SmtpError('Email must have a body (HTML or text content)', REJECTED));
     }
 
     const fromAddress = parsed.from?.value[0]?.address ?? session.address;
@@ -454,7 +437,7 @@ function handleData(
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session.user}`,
+          'Authorization': `Bearer ${session.apiKey!.key}`,
         },
         body: JSON.stringify({
           from: from,
@@ -470,7 +453,7 @@ function handleData(
       if (!response.ok) {
         const errorText = await response.text();
         signale.error(`API error (${response.status}):`, errorText);
-        return callback(new Error(`Failed to send email: ${response.statusText}`));
+        return callback(fromApiError(response.status, errorText));
       }
 
       const recipientList = session.envelope.rcptTo
@@ -484,7 +467,7 @@ function handleData(
       callback();
     } catch (error) {
       signale.error('Relay error:', error);
-      callback(new Error('Failed to relay email to API'));
+      callback(new SmtpError('Failed to relay email to API', TRY_AGAIN));
     }
   });
 }
@@ -501,7 +484,7 @@ function createSMTPServer(options: {secure: boolean; port: number; key?: Buffer;
     onRcptTo: handleRcptTo,
     onData: handleData,
     banner: 'Plunk SMTP Relay',
-    size: MAX_ATTACHMENT_SIZE_MB * 1024 * 1024,
+    size: maxMessageBytes(),
     authOptional: false,
   };
 
@@ -528,17 +511,17 @@ function createSMTPServer(options: {secure: boolean; port: number; key?: Buffer;
 }
 
 function validateEnvironment(): void {
-  if (MAX_RECIPIENTS < 1 || MAX_RECIPIENTS > 100) {
+  if (!(MAX_RECIPIENTS >= 1 && MAX_RECIPIENTS <= 100)) {
     signale.fatal('MAX_RECIPIENTS must be between 1 and 100');
     process.exit(1);
   }
 
-  if (PORT_SECURE < 1 || PORT_SECURE > 65535) {
+  if (!(PORT_SECURE >= 1 && PORT_SECURE <= 65535)) {
     signale.fatal('PORT_SECURE must be a valid port number (1-65535)');
     process.exit(1);
   }
 
-  if (PORT_SUBMISSION < 1 || PORT_SUBMISSION > 65535) {
+  if (!(PORT_SUBMISSION >= 1 && PORT_SUBMISSION <= 65535)) {
     signale.fatal('PORT_SUBMISSION must be a valid port number (1-65535)');
     process.exit(1);
   }

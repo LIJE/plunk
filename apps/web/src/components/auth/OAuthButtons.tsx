@@ -1,9 +1,11 @@
 import {Button, cn} from '@plunk/ui';
-import React, {useSyncExternalStore} from 'react';
 
 import {API_URI} from '../../lib/constants';
+import {useConfig} from '../../lib/hooks/useConfig';
+import {useStoredString} from '../../lib/hooks/useStoredString';
 
-export type AuthMethod = 'email' | 'google' | 'github';
+const AUTH_METHODS = ['email', 'google', 'github', 'authentik'] as const;
+export type AuthMethod = (typeof AUTH_METHODS)[number];
 
 const STORAGE_KEY = 'plunk_last_auth_method';
 
@@ -11,19 +13,10 @@ export function rememberAuthMethod(method: AuthMethod) {
   localStorage.setItem(STORAGE_KEY, method);
 }
 
-function readAuthMethod(): AuthMethod | null {
-  const stored = localStorage.getItem(STORAGE_KEY);
-  return stored === 'email' || stored === 'google' || stored === 'github' ? stored : null;
-}
-
-const noSubscription = () => () => {};
-
-/**
- * How this browser last signed in. The server snapshot is null because the server render has no
- * localStorage; React then swaps in the stored value after hydration without a mismatch.
- */
-export function useLastAuthMethod() {
-  return useSyncExternalStore(noSubscription, readAuthMethod, () => null);
+/** How this browser last signed in. */
+export function useLastAuthMethod(): AuthMethod | null {
+  const [stored] = useStoredString(STORAGE_KEY);
+  return AUTH_METHODS.find(method => method === stored) ?? null;
 }
 
 export function LastUsedBadge({className}: {className?: string}) {
@@ -71,30 +64,38 @@ function GitHubIcon() {
   );
 }
 
+function AuthentikIcon() {
+  return (
+    <svg viewBox="0 -117.56 998.94 998.94" fill="#FD4B2D" aria-hidden>
+      <path d="M829.67,0h-425.28c-93.1,0-169.27,76.17-169.27,169.27v425.28c0,93.1,76.17,169.27,169.27,169.27h50.18v-165.68h324.96v165.68h50.14c93.1,0,169.27-76.17,169.27-169.27V169.27C998.94,76.17,922.77,0,829.67,0ZM755.98,463.53H235.4v-114.49h268.96v-158.97h43.68v94.7h25.61v-94.7h30.88v69.64h25.61v-69.64h30.88v116.35h25.61v-116.35h43.68v158.97h25.69v114.49Z" />
+      <path d="M237.36,342.19h-.02c-25.34-34.27-63.32-69.15-105.42-69.15-48.4.03-92.89,26.58-115.91,69.15-48.08,83.85,18.39,196.94,115.91,194.36,75.46,0,137.69-111.95,137.69-131.75,0-8.76-12.18-35.49-32.25-62.61ZM77.32,342.19c27.16-23.43,66.59-30.27,95.1,0h.02c21.51,19.51,40.28,47.91,47.08,62.35-84.6,176.88-232.87,26.13-142.2-62.35Z" />
+    </svg>
+  );
+}
+
 const PROVIDERS = [
   {id: 'google', label: 'Google', Icon: GoogleIcon},
   {id: 'github', label: 'GitHub', Icon: GitHubIcon},
+  {id: 'authentik', label: 'Authentik', Icon: AuthentikIcon},
 ] as const;
 
+/** The sign-in providers this instance has set up. */
+export function useAuthProviders() {
+  const {data: config} = useConfig();
+  return PROVIDERS.filter(provider => config?.features.authProviders[provider.id]);
+}
+
 /**
- * Google and GitHub sign-in, side by side, followed by the "or" divider before the email form.
- * Renders nothing when neither provider is configured.
+ * Google, GitHub and Authentik sign-in, side by side, followed by the "or" divider before the email form.
+ * Renders nothing when no provider is configured.
  */
-export function OAuthButtons({
-  google,
-  github,
-  lastUsed,
-}: {
-  google: boolean;
-  github: boolean;
-  lastUsed?: AuthMethod | null;
-}) {
-  const enabled = PROVIDERS.filter(provider => (provider.id === 'google' ? google : github));
+export function OAuthButtons({lastUsed}: {lastUsed?: AuthMethod | null}) {
+  const enabled = useAuthProviders();
   if (enabled.length === 0) return null;
 
   return (
     <>
-      <div className={cn('grid gap-2', enabled.length === 2 && 'grid-cols-2')}>
+      <div className={cn('grid gap-2', enabled.length === 2 && 'grid-cols-2', enabled.length === 3 && 'grid-cols-3')}>
         {enabled.map(({id, label, Icon}) => (
           <Button
             key={id}
