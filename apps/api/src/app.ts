@@ -13,7 +13,6 @@ import {
   AUTHENTIK_OAUTH_ENABLED,
   GITHUB_OAUTH_ENABLED,
   GOOGLE_OAUTH_ENABLED,
-  LANDING_URI,
   NODE_ENV,
   PLUNK_ENABLED,
   PORT,
@@ -178,7 +177,8 @@ const server = new (class extends Server {
       });
     });
 
-    this.app.get('/', (_, res) => res.redirect(LANDING_URI));
+    // No public landing page to redirect to. Must stay a 2xx: the container healthcheck requests this route
+    this.app.get('/', (_, res) => res.status(200).json({status: 'ok'}));
 
     this.app.use('*', () => {
       throw new HttpException(404, 'Unknown route');

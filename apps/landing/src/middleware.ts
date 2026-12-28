@@ -17,6 +17,14 @@ function withRobots(response: NextResponse, noindex = false): NextResponse {
   return response;
 }
 
+// Plunk's own home, legal and pricing pages, withdrawn from this install on every hostname
+const REMOVED_PATHS = new Set(['/', '/index', '/terms', '/privacy', '/pricing']);
+
+function isRemoved(pathname: string): boolean {
+  const path = pathname.replace(/\.md$/, '').replace(/\/+$/, '') || '/';
+  return REMOVED_PATHS.has(path);
+}
+
 type Negotiated = 'markdown' | 'html' | 'none';
 
 function parseAccept(accept: string): Array<{ type: string; q: number }> {
@@ -52,6 +60,10 @@ function negotiate(accept: string): Negotiated {
 export function middleware(request: NextRequest) {
   const accept = request.headers.get('accept') ?? '';
   const { pathname } = request.nextUrl;
+
+  if (isRemoved(pathname)) {
+    return withRobots(new NextResponse('Not found', { status: 404, headers: { 'Content-Type': 'text/plain' } }), true);
+  }
 
   if (pathname.endsWith('.md')) {
     const headers = new Headers(request.headers);
