@@ -11,7 +11,7 @@ import {
 
 export default function Subscribe() {
   return (
-    <RecipientPage page="subscribe">
+    <RecipientPage>
       {({contact, translator, pending, error, subscribe}) => {
         const values = {projectName: contact.projectName, email: contact.email};
 

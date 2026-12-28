@@ -23,7 +23,7 @@ export default function Manage() {
   const statusId = useId();
 
   return (
-    <RecipientPage page="manage">
+    <RecipientPage>
       {({contact, translator, pending, error, subscribe, unsubscribe, snooze}) => {
         const isSwitching = pending === 'subscribe' || pending === 'unsubscribe';
         // Three states behind a two-state switch: someone who paused needs the date, not

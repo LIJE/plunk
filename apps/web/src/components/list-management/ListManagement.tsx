@@ -6,7 +6,6 @@ import Image from 'next/image';
 import {useRouter} from 'next/router';
 import React, {useEffect, useId, useRef, useState} from 'react';
 
-import {LANDING_URI} from '../../lib/constants';
 import {network} from '../../lib/network';
 import {type PublicPage, publicPagePath} from '../../lib/publicPages';
 import {SNOOZE_OPTIONS, snoozeDurationLabel} from '../../lib/snooze';
@@ -114,13 +113,7 @@ function useRecipient(id: string | undefined) {
  * developer text ("Contact not found", "Failed to fetch") and mean nothing to a recipient
  * reading the page in Japanese.
  */
-export function RecipientPage({
-  page,
-  children,
-}: {
-  page: PublicPage;
-  children: (recipient: Recipient) => React.ReactNode;
-}) {
+export function RecipientPage({children}: {children: (recipient: Recipient) => React.ReactNode}) {
   const router = useRouter();
   const id = router.query.id as string | undefined;
   const {state, updateContact} = useRecipient(id);
@@ -129,7 +122,7 @@ export function RecipientPage({
 
   if (!id || state.status === 'loading') {
     return (
-      <RecipientShell page={page}>
+      <RecipientShell>
         <LoadingCard />
       </RecipientShell>
     );
@@ -139,7 +132,7 @@ export function RecipientPage({
 
   if (state.status === 'error') {
     return (
-      <RecipientShell page={page} translator={translator}>
+      <RecipientShell translator={translator}>
         <ErrorCard translator={translator} message={translator.t('pages.common.loadFailed')} />
       </RecipientShell>
     );
@@ -164,7 +157,7 @@ export function RecipientPage({
   };
 
   return (
-    <RecipientShell page={page} translator={translator}>
+    <RecipientShell translator={translator}>
       {children({
         contact: state.contact,
         translator,
@@ -193,11 +186,9 @@ export function RecipientPage({
  * as soon as the snooze durations expand.
  */
 function RecipientShell({
-  page,
   translator,
   children,
 }: {
-  page: PublicPage;
   /** Needed for the provider attribution; absent while the contact (and so its language) loads. */
   translator?: Translator;
   children: React.ReactNode;
@@ -213,7 +204,7 @@ function RecipientShell({
       <main className="flex min-h-full items-center justify-center px-4 py-12">
         <div className="flex w-full max-w-md flex-col gap-4">
           <Card aria-busy={!translator || undefined}>{children}</Card>
-          {translator ? <ProviderAttribution translator={translator} page={page} /> : null}
+          {translator ? <ProviderAttribution translator={translator} /> : null}
         </div>
       </main>
     </div>
@@ -226,30 +217,19 @@ function RecipientShell({
  * recipients read the page as Plunk's own unsubscribe.
  *
  * The sentence is translated with a `{provider}` placeholder so each language keeps its own word
- * order (Japanese puts the name first). The link carries `ref` for attribution and `noreferrer`,
- * because the page URL holds the contact id, which is the only credential these pages require. The
- * value matches the `?ref=badge` the email footer badge uses, so each surface can be told apart in
- * analytics.
+ * order (Japanese puts the name first). Plain text, not a link: this install has no public site.
  */
-function ProviderAttribution({translator, page}: {translator: Translator; page: PublicPage}) {
-  const href = new URL(LANDING_URI);
-  href.searchParams.set('ref', page);
-
+function ProviderAttribution({translator}: {translator: Translator}) {
   const template = translator.t('pages.common.sentWith');
   const [before = '', after = ''] = template.includes('{provider}') ? template.split('{provider}') : [`${template} `];
 
   return (
     <p className="text-center text-xs text-neutral-500">
       {before}
-      <a
-        href={href.toString()}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="inline-flex items-center gap-1 rounded-sm align-bottom font-medium text-neutral-600 transition-colors hover:text-neutral-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-900 focus-visible:ring-offset-2"
-      >
+      <span className="inline-flex items-center gap-1 align-bottom font-medium text-neutral-600">
         <Image src="/assets/logo.svg" alt="" aria-hidden width={12} height={12} className="opacity-80" />
         Plunk
-      </a>
+      </span>
       {after}
     </p>
   );

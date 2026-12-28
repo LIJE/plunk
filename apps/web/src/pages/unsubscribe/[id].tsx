@@ -16,7 +16,7 @@ import {formatSnoozeDate} from '../../lib/snooze';
 
 export default function Unsubscribe() {
   return (
-    <RecipientPage page="unsubscribe">
+    <RecipientPage>
       {({contact, translator, pending, error, unsubscribe, snooze, goTo}) => {
         const values = {projectName: contact.projectName, email: contact.email};
 

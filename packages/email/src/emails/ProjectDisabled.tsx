@@ -50,13 +50,11 @@ const METRIC_COPY = {
 const POLICY_COPY = {
   phishing: {
     flagged: 'likely phishing or fraud',
-    section: '4.3',
     check:
       'Review the emails this project sent recently and the links in them, in particular any that ask recipients to sign in, pay or confirm account details.',
   },
   cold_outreach: {
     flagged: 'cold email, sent to people who had not asked to hear from you',
-    section: '4.1',
     check:
       'Send only to people who signed up for your email or are your customers. Lists that were bought, rented, scraped or shared are not allowed.',
   },
@@ -170,12 +168,8 @@ export function ProjectDisabledEmail({
         </Text>
 
         <Text className="mb-8 mt-0 text-base leading-relaxed text-gray-600">
-          Our automated screening flagged email sent from this project as {policy.flagged}, which our{' '}
-          <Link href={`${landingUrl}/terms#acceptable-use`} className="text-gray-900 underline">
-            Terms of Service
-          </Link>{' '}
-          do not allow (section {policy.section}). The project was disabled automatically, without a manual check, to
-          protect recipients.
+          Our automated screening flagged email sent from this project as {policy.flagged}, which is not allowed on this
+          service. The project was disabled automatically, without a manual check, to protect recipients.
         </Text>
 
         <Heading className="mb-4 mt-0 text-lg font-semibold text-gray-900">Next steps</Heading>
