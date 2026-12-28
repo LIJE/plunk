@@ -3,7 +3,6 @@ import {DocsLayout} from 'fumadocs-ui/layouts/notebook';
 import {RootProvider} from 'fumadocs-ui/provider/next';
 import type {Metadata} from 'next';
 import {Funnel_Display, Funnel_Sans, JetBrains_Mono} from 'next/font/google';
-import Script from 'next/script';
 import type {ReactNode} from 'react';
 
 import {Header} from '@/components/layout/header';
@@ -49,12 +48,6 @@ export default function Layout({children}: {children: ReactNode}) {
         <meta name="theme-color" content="#ffffff" />
         <link rel="manifest" href="/favicon/site.webmanifest" />
       </head>
-      <Script
-        defer
-        src="https://analytics.driaug.com/script.js"
-        data-website-id="ba0b7094-e693-492e-902a-c62aab868715"
-        data-domains="docs.useplunk.com"
-      />
       <body className="flex min-h-screen flex-col antialiased" suppressHydrationWarning>
         <RootProvider theme={{enabled: false}} search={{options: {tags: SEARCH_TAGS, allowClear: true}}}>
           <DocsLayout
