@@ -1,15 +1,15 @@
-import {Controller, Delete, Get, Middleware, Patch, Post} from '@overnightjs/core';
 import {TemplateType} from '@plunk/db';
 import {TemplateSchemas} from '@plunk/shared';
 import type {NextFunction, Request, Response} from 'express';
-import {HttpException} from '../exceptions/index.js';
 import {requireAuth, requireEmailVerified} from '../middleware/auth.js';
 import {requirePermission} from '../middleware/permissions.js';
 import {DomainService} from '../services/DomainService.js';
 import {TemplateService} from '../services/TemplateService.js';
 import {parseListSort} from '../utils/listSort.js';
 import {assertValidTemplateSyntax} from '../utils/templateValidation.js';
-import {CatchAsync} from '../utils/asyncHandler.js';
+import {parseIntParam} from '../utils/intParam.js';
+import {routeParam} from '../utils/routeParam.js';
+import {Controller, Delete, Get, Middleware, Patch, Post} from '../utils/routing.js';
 
 @Controller('templates')
 export class Templates {
@@ -26,11 +26,10 @@ export class Templates {
    */
   @Get('')
   @Middleware([requireAuth, requirePermission('templates', 'read'), requireEmailVerified])
-  @CatchAsync
   public async list(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
-    const page = parseInt(req.query.page as string) || 1;
-    const pageSize = Math.min(parseInt(req.query.pageSize as string) || 20, 100);
+    const page = parseIntParam(req.query.page, {default: 1});
+    const pageSize = parseIntParam(req.query.pageSize, {default: 20, max: 100});
     const search = req.query.search as string | undefined;
     const type = req.query.type as TemplateType | undefined;
     const sort = parseListSort(req.query.sort, req.query.dir, {field: 'createdAt', direction: 'desc'});
@@ -46,14 +45,9 @@ export class Templates {
    */
   @Get(':id')
   @Middleware([requireAuth, requirePermission('templates', 'read'), requireEmailVerified])
-  @CatchAsync
   public async get(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
-    const templateId = req.params.id;
-
-    if (!templateId) {
-      throw new HttpException(400, 'Template ID is required');
-    }
+    const templateId = routeParam(req, 'id');
 
     const template = await TemplateService.get(auth.projectId, templateId);
 
@@ -66,7 +60,6 @@ export class Templates {
    */
   @Post('')
   @Middleware([requireAuth, requirePermission('templates', 'write'), requireEmailVerified])
-  @CatchAsync
   public async create(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
     const data = TemplateSchemas.create.parse(req.body ?? {});
@@ -86,15 +79,10 @@ export class Templates {
    */
   @Patch(':id')
   @Middleware([requireAuth, requirePermission('templates', 'write'), requireEmailVerified])
-  @CatchAsync
   public async update(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
-    const templateId = req.params.id;
+    const templateId = routeParam(req, 'id');
     const data = TemplateSchemas.update.parse(req.body ?? {});
-
-    if (!templateId) {
-      throw new HttpException(400, 'Template ID is required');
-    }
 
     assertValidTemplateSyntax({subject: data.subject, body: data.body});
 
@@ -113,14 +101,9 @@ export class Templates {
    */
   @Delete(':id')
   @Middleware([requireAuth, requirePermission('templates', 'write'), requireEmailVerified])
-  @CatchAsync
   public async delete(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
-    const templateId = req.params.id;
-
-    if (!templateId) {
-      throw new HttpException(400, 'Template ID is required');
-    }
+    const templateId = routeParam(req, 'id');
 
     await TemplateService.delete(auth.projectId, templateId);
 
@@ -142,7 +125,6 @@ export class Templates {
    */
   @Post('bulk-update')
   @Middleware([requireAuth, requirePermission('templates', 'write'), requireEmailVerified])
-  @CatchAsync
   public async bulkUpdate(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
 
@@ -162,14 +144,9 @@ export class Templates {
    */
   @Post(':id/duplicate')
   @Middleware([requireAuth, requirePermission('templates', 'write'), requireEmailVerified])
-  @CatchAsync
   public async duplicate(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
-    const templateId = req.params.id;
-
-    if (!templateId) {
-      throw new HttpException(400, 'Template ID is required');
-    }
+    const templateId = routeParam(req, 'id');
 
     const template = await TemplateService.duplicate(auth.projectId, templateId, auth.domainRestriction);
 
@@ -182,14 +159,9 @@ export class Templates {
    */
   @Get(':id/usage')
   @Middleware([requireAuth, requirePermission('templates', 'read'), requireEmailVerified])
-  @CatchAsync
   public async getUsage(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
-    const templateId = req.params.id;
-
-    if (!templateId) {
-      throw new HttpException(400, 'Template ID is required');
-    }
+    const templateId = routeParam(req, 'id');
 
     const usage = await TemplateService.getUsage(auth.projectId, templateId);
 

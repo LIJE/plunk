@@ -1,4 +1,3 @@
-import {Controller, Delete, Get, Middleware, Post, Put} from '@overnightjs/core';
 import {CampaignAudienceType, CampaignStatus, TemplateType} from '@plunk/db';
 import {CampaignSchemas, UtilitySchemas} from '@plunk/shared';
 import type {CampaignRecipientType} from '@plunk/types';
@@ -11,7 +10,8 @@ import {CampaignService} from '../services/CampaignService.js';
 import {DomainService} from '../services/DomainService.js';
 import {parseListSort} from '../utils/listSort.js';
 import {assertValidTemplateSyntax} from '../utils/templateValidation.js';
-import {CatchAsync} from '../utils/asyncHandler.js';
+import {parseIntParam} from '../utils/intParam.js';
+import {Controller, Delete, Get, Middleware, Post, Put} from '../utils/routing.js';
 
 @Controller('campaigns')
 export class Campaigns {
@@ -21,7 +21,6 @@ export class Campaigns {
    */
   @Post('')
   @Middleware([requireAuth, requirePermission('campaigns', 'write'), requireEmailVerified])
-  @CatchAsync
   private async create(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
     const data = CampaignSchemas.create.parse(req.body);
@@ -61,7 +60,6 @@ export class Campaigns {
    */
   @Get('')
   @Middleware([requireAuth, requirePermission('campaigns', 'read'), requireEmailVerified])
-  @CatchAsync
   private async list(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
     const status = req.query.status as CampaignStatus | undefined;
@@ -69,8 +67,8 @@ export class Campaigns {
     // Opt-in only: anything other than the literal 'true' lists active campaigns, so a
     // malformed value can never accidentally hide a project's whole campaign list.
     const archived = req.query.archived === 'true';
-    const page = parseInt(req.query.page as string) || 1;
-    const pageSize = parseInt(req.query.pageSize as string) || 20;
+    const page = parseIntParam(req.query.page, {default: 1});
+    const pageSize = parseIntParam(req.query.pageSize, {default: 20, max: 100});
     const sort = parseListSort(req.query.sort, req.query.dir, {field: 'createdAt', direction: 'desc'});
 
     if (status && !Object.values(CampaignStatus).includes(status)) {
@@ -106,7 +104,6 @@ export class Campaigns {
    */
   @Post('bulk-update')
   @Middleware([requireAuth, requirePermission('campaigns', 'write'), requireEmailVerified])
-  @CatchAsync
   private async bulkUpdate(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
 
@@ -126,7 +123,6 @@ export class Campaigns {
    */
   @Get(':id')
   @Middleware([requireAuth, requirePermission('campaigns', 'read'), requireEmailVerified])
-  @CatchAsync
   private async get(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
     const {id} = UtilitySchemas.id.parse(req.params);
@@ -145,7 +141,6 @@ export class Campaigns {
    */
   @Put(':id')
   @Middleware([requireAuth, requirePermission('campaigns', 'write'), requireEmailVerified])
-  @CatchAsync
   private async update(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
     const {id} = UtilitySchemas.id.parse(req.params);
@@ -181,7 +176,6 @@ export class Campaigns {
    */
   @Delete(':id')
   @Middleware([requireAuth, requirePermission('campaigns', 'write'), requireEmailVerified])
-  @CatchAsync
   private async delete(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
     const {id} = UtilitySchemas.id.parse(req.params);
@@ -200,7 +194,6 @@ export class Campaigns {
    */
   @Post(':id/duplicate')
   @Middleware([requireAuth, requirePermission('campaigns', 'write'), requireEmailVerified])
-  @CatchAsync
   private async duplicate(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
     const {id} = UtilitySchemas.id.parse(req.params);
@@ -224,7 +217,6 @@ export class Campaigns {
    */
   @Post(':id/archive')
   @Middleware([requireAuth, requirePermission('campaigns', 'write'), requireEmailVerified])
-  @CatchAsync
   private async archive(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
     const {id} = UtilitySchemas.id.parse(req.params);
@@ -244,7 +236,6 @@ export class Campaigns {
    */
   @Post(':id/unarchive')
   @Middleware([requireAuth, requirePermission('campaigns', 'write'), requireEmailVerified])
-  @CatchAsync
   private async unarchive(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
     const {id} = UtilitySchemas.id.parse(req.params);
@@ -264,7 +255,6 @@ export class Campaigns {
    */
   @Post(':id/send')
   @Middleware([requireAuth, requirePermission('campaigns', 'write'), requireEmailVerified])
-  @CatchAsync
   private async send(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
     const {id} = UtilitySchemas.id.parse(req.params);
@@ -303,7 +293,6 @@ export class Campaigns {
    */
   @Post(':id/cancel')
   @Middleware([requireAuth, requirePermission('campaigns', 'write'), requireEmailVerified])
-  @CatchAsync
   private async cancel(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
     const {id} = UtilitySchemas.id.parse(req.params);
@@ -328,7 +317,6 @@ export class Campaigns {
    */
   @Get(':id/stats')
   @Middleware([requireAuth, requirePermission('campaigns', 'read'), requireEmailVerified])
-  @CatchAsync
   private async stats(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
     const {id} = UtilitySchemas.id.parse(req.params);
@@ -352,7 +340,6 @@ export class Campaigns {
    */
   @Get(':id/recipients')
   @Middleware([requireAuth, requirePermission('campaigns', 'read'), requireEmailVerified])
-  @CatchAsync
   private async recipients(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
     const {id} = UtilitySchemas.id.parse(req.params);
@@ -362,7 +349,7 @@ export class Campaigns {
     // Capped at 100 for the same reason every other list here is: one page is what a
     // reader can look at, and an uncapped limit turns a cheap range scan into a way to
     // pull a campaign's whole bounce list in one request.
-    const limit = Math.min(Number.parseInt(req.query.limit as string, 10) || 50, 100);
+    const limit = parseIntParam(req.query.limit, {default: 50, max: 100});
     const cursor = req.query.cursor as string | undefined;
 
     const result = await CampaignService.listRecipients(auth.projectId, id!, type, {limit, cursor});
@@ -381,7 +368,6 @@ export class Campaigns {
     requirePermission('emails', 'write'),
     requireEmailVerified,
   ])
-  @CatchAsync
   private async sendTest(req: Request, res: Response, _next: NextFunction) {
     const auth = res.locals.auth;
     const {id} = UtilitySchemas.id.parse(req.params);

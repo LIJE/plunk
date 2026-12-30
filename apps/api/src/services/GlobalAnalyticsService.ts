@@ -277,7 +277,7 @@ export class GlobalAnalyticsService {
         GROUP BY 1
       )
       SELECT to_char(b.bucket, 'YYYY-MM-DD"T"HH24:MI') AS bucket,
-        COALESCE(c.sent, 0) AS sent, COALESCE(c.delivered, 0) AS delivered,
+        COALESCE(c.sent, 0) AS sent, COALESCE(c.untracked, 0) AS untracked, COALESCE(c.delivered, 0) AS delivered,
         COALESCE(c.opened, 0) AS opened, COALESCE(c.clicked, 0) AS clicked,
         COALESCE(c.bounced, 0) AS bounced, COALESCE(c.complained, 0) AS complained
       FROM buckets b

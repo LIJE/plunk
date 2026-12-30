@@ -16,6 +16,7 @@ const DAY = 24 * 60 * 60 * 1000;
 function metrics(counts: Partial<Parameters<typeof toGlobalMetrics>[0]> = {}): GlobalMetrics {
   return toGlobalMetrics({
     sent: 0,
+    untracked: 0,
     delivered: 0,
     opened: 0,
     clicked: 0,
@@ -147,7 +148,15 @@ describe('GlobalAnalyticsService', () => {
   async function sendEmails(
     projectId: string,
     count: number,
-    state: {delivered?: boolean; bounced?: boolean; failed?: boolean; createdAt?: Date; simulated?: boolean} = {},
+    state: {
+      delivered?: boolean;
+      opened?: boolean;
+      tracked?: boolean;
+      bounced?: boolean;
+      failed?: boolean;
+      createdAt?: Date;
+      simulated?: boolean;
+    } = {},
   ) {
     const contact = await factories.createContact({projectId});
     const createdAt = state.createdAt ?? recent;
@@ -161,9 +170,11 @@ describe('GlobalAnalyticsService', () => {
         sourceType: 'TRANSACTIONAL' as const,
         status: state.failed ? ('FAILED' as const) : ('SENT' as const),
         simulated: state.simulated ?? false,
+        tracked: state.tracked ?? null,
         createdAt,
         sentAt: state.failed ? null : createdAt,
         deliveredAt: state.delivered ? createdAt : null,
+        openedAt: state.opened ? createdAt : null,
         bouncedAt: state.bounced ? createdAt : null,
       })),
     });
@@ -239,6 +250,18 @@ describe('GlobalAnalyticsService', () => {
     const overview = await GlobalAnalyticsService.getOverview(query());
     expect(overview.current.sent).toBe(110);
     expect(overview.previous.sent).toBe(7);
+  });
+
+  it('leaves untracked emails out of the open rate, and counts them in the timeseries', async () => {
+    await sendEmails(shopId, 10, {delivered: true, opened: true, tracked: true});
+    await sendEmails(blogId, 20, {delivered: true, tracked: false});
+
+    const {current} = await GlobalAnalyticsService.getOverview(query());
+    // 10 opens out of the 120 tracked emails, not out of the 140 sent
+    expect(current).toMatchObject({sent: 140, untracked: 20, opened: 10, openRate: 8.33});
+
+    const series = await GlobalAnalyticsService.getTimeseries(query());
+    expect(series.current.reduce((n, point) => n + point.untracked, 0)).toBe(20);
   });
 
   it('raises alerts from the per-project figures', async () => {

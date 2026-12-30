@@ -66,7 +66,7 @@ export function GlobalAlerts({
                 <button
                   type="button"
                   onClick={() => onOpen(alert.projectId)}
-                  className="group flex w-full items-center gap-3 px-5 py-2.5 text-left hover:bg-neutral-50 focus-visible:bg-neutral-50 focus-visible:outline-none"
+                  className="group flex w-full items-center gap-3 px-5 py-2.5 text-left hover:bg-hover focus-visible:bg-hover focus-visible:outline-none"
                 >
                   <Icon className={cn('h-4 w-4 shrink-0', tone)} aria-label={label} />
                   <span className="min-w-0 flex-1">

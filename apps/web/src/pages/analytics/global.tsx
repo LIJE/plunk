@@ -1,5 +1,4 @@
 import type {GlobalAnalyticsOverview} from '@plunk/types';
-import {NextSeo} from 'next-seo';
 
 import {AnalyticsFilters} from '../../components/analytics/AnalyticsFilters';
 import {GlobalAlerts} from '../../components/analytics/global/GlobalAlerts';
@@ -8,6 +7,7 @@ import {GlobalSummary} from '../../components/analytics/global/GlobalSummary';
 import {useOpenProject} from '../../components/analytics/global/useOpenProject';
 import {DashboardLayout} from '../../components/DashboardLayout';
 import {FilterPill} from '../../components/data-table';
+import {NextSeo} from '../../components/NextSeo';
 import {useProjects} from '../../lib/hooks/useProject';
 import {useGlobalAnalyticsData, useGlobalAnalyticsFilters} from '../../lib/hooks/useGlobalAnalytics';
 
